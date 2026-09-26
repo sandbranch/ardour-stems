@@ -41,7 +41,8 @@ Point `-DONNXRUNTIME_ROOT=` at another install to use that instead.
 
 converts Meta's official htdemucs weights into `build/models/htdemucs.ort`
 (needs [uv](https://docs.astral.sh/uv/)). Add `--six-source` for the model that
-also separates guitar and piano.
+also separates guitar and piano (`build/models/htdemucs_6s.ort`); the program
+handles its six stems as is.
 
 ## Install (per user, for now)
 
