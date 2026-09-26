@@ -6,18 +6,7 @@ ardour {
 	description = [[Split each selected audio region into drums, bass, other and vocals with Demucs, and add the stems as new tracks at the region's position.]]
 }
 
--- Settings shown when the action is assigned to a button. Empty means "look in
--- the usual install locations".
-function action_params ()
-	return
-	{
-		["binary"] = { title = "ardour-stems program (empty = auto)", default = "" },
-		["model"]  = { title = "Model file, .ort (empty = auto)",     default = "" },
-	}
-end
-
-function factory (params) return function ()
-	local p = params or {}
+function factory () return function ()
 
 	local function exists (path)
 		return path ~= "" and ARDOUR.LuaAPI.file_test (path, ARDOUR.LuaAPI.FileTest.Exists)
@@ -48,22 +37,22 @@ function factory (params) return function ()
 	end
 
 	local home = os.getenv ("HOME") or ""
-	local binary = (p["binary"] ~= nil and p["binary"] ~= "") and p["binary"] or first_existing ({
+	local binary = first_existing ({
 		home .. "/.local/bin/ardour-stems",
 		"/usr/local/bin/ardour-stems",
 		"/usr/bin/ardour-stems",
 	})
-	local model = (p["model"] ~= nil and p["model"] ~= "") and p["model"] or first_existing ({
+	local model = first_existing ({
 		home .. "/.local/share/ardour-stems/htdemucs.ort",
 		"/usr/local/share/ardour-stems/htdemucs.ort",
 		"/usr/share/ardour-stems/htdemucs.ort",
 	})
 	if not binary or not exists (binary) then
-		fail ("Cannot find the ardour-stems program. Install it, or set its path in this action's settings.")
+		fail ("Cannot find the ardour-stems program. Install it to ~/.local/bin or /usr/bin.")
 		return
 	end
 	if not model or not exists (model) then
-		fail ("Cannot find the Demucs model (htdemucs.ort). Install it, or set its path in this action's settings.")
+		fail ("Cannot find the Demucs model (htdemucs.ort). Install it to ~/.local/bin or /usr/bin.")
 		return
 	end
 
