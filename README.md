@@ -46,12 +46,12 @@ handles its six stems as is.
 
 ## Install (per user, for now)
 
-    install -Dm755 build/ardour-stems ~/.local/bin/ardour-stems
-    install -Dm644 build/models/htdemucs.ort ~/.local/share/ardour-stems/htdemucs.ort
+    cmake --install build --prefix ~/.local
     install -Dm644 lua/ardour_stems.lua ~/.config/ardour9/scripts/ardour_stems.lua
 
-The program finds ONNX Runtime inside `build/`, so keep the build tree in
-place; proper packages come later.
+This copies the program, its private ONNX Runtime and any models built by
+`scripts/make-model.sh` under `~/.local`, so the build tree can be removed
+afterwards. Proper packages come later.
 
 Then in Ardour: **Edit > Lua Scripts > Script Manager**, add **Separate Stems**
 to an action button, select regions, press it.

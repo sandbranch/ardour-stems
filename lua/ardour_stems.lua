@@ -52,7 +52,7 @@ function factory () return function ()
 		return
 	end
 	if not model or not exists (model) then
-		fail ("Cannot find the Demucs model (htdemucs.ort). Install it to ~/.local/bin or /usr/bin.")
+		fail ("Cannot find the Demucs model (htdemucs.ort). Install it to ~/.local/share/ardour-stems or /usr/share/ardour-stems.")
 		return
 	end
 
