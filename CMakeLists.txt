@@ -94,7 +94,10 @@ endif()
 install(FILES LICENSE NOTICE.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(FILES third_party/demucs.onnx/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR}/demucs.onnx)
 install(FILES lua/ardour_stems.lua DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-stems)
-# Models made by scripts/make-model.sh, copied (not linked) so the install
-# survives the build tree being moved or cleaned. Run that script first.
+# The models without weights (scripts/make-weightless-model.py); the action
+# downloads the weights from the Demucs author on first use.
+install(FILES models/htdemucs.onnx models/htdemucs_6s.onnx DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-stems)
+# Optional: complete models made locally by scripts/make-model.sh, copied (not
+# linked) so the install survives the build tree being moved or cleaned.
 install(FILES ${CMAKE_BINARY_DIR}/models/htdemucs.ort ${CMAKE_BINARY_DIR}/models/htdemucs_6s.ort
   DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-stems OPTIONAL)

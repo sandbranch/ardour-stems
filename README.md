@@ -40,30 +40,49 @@ CMake downloads Microsoft's ONNX Runtime 1.30 CPU release for x86_64 or aarch64
   (`sudo apt install libonnxruntime-dev`; tested with Ubuntu 26.04's 1.23).
 - `-DONNXRUNTIME_ROOT=/path` uses another install with `include/` and `lib/`.
 
-## Model
+## Model and weights
 
-    scripts/make-model.sh
+`models/htdemucs.onnx` (and `htdemucs_6s.onnx`, which also separates guitar
+and piano) is the Demucs network **without its weights**: 6 MB of structure,
+exported from Demucs's MIT code by `scripts/make-weightless-model.py`.
 
-converts Meta's official htdemucs weights into `build/models/htdemucs.ort`
-(needs [uv](https://docs.astral.sh/uv/)). Add `--six-source` for the model that
-also separates guitar and piano (`build/models/htdemucs_6s.ort`); the program
-handles its six stems as is.
+The weights are the Demucs author's own files on Hugging Face, the same place
+Demucs itself downloads them from:
+
+| Model | Weights file | From |
+|---|---|---|
+| `htdemucs.onnx` | `955717e8.safetensors`, 84 MB | huggingface.co/adefossez/HTDemucs |
+| `htdemucs_6s.onnx` | `5c90dfd2.safetensors`, 55 MB | huggingface.co/adefossez/HTDemucs-6s |
+
+The first time you press **Separate Stems**, it asks before downloading the
+weights (with curl or wget), checks them against a pinned SHA-256, and keeps
+them in `~/.local/share/ardour-stems`. Nothing is downloaded after that. The
+program reads the weights straight from that file; each model also checks that
+it was given the right one.
+
+Read the licence note below before you use the stems commercially.
+
+Alternatively, `scripts/make-model.sh` converts Meta's checkpoint into a
+complete `build/models/htdemucs.ort` with the weights inside (needs
+[uv](https://docs.astral.sh/uv/) and a 2 GB Python environment; add
+`--six-source` for six stems). If that file is installed, the action uses it
+and downloads nothing.
 
 ## Install (per user, for now)
 
     cmake --install build --prefix ~/.local
     install -Dm644 lua/ardour_stems.lua ~/.config/ardour9/scripts/ardour_stems.lua
 
-This copies the program, its private ONNX Runtime and any models built by
-`scripts/make-model.sh` under `~/.local`, so the build tree can be removed
-afterwards. Proper packages come later.
+This copies the program, its private ONNX Runtime and the models under
+`~/.local`, so the build tree can be removed afterwards. Proper packages come
+later.
 
 Then in Ardour: **Edit > Lua Scripts > Script Manager**, add **Separate Stems**
 to an action button, select regions, press it.
 
 ## Command line
 
-    ardour-stems --model htdemucs.ort --out stems/ song.wav
+    ardour-stems --model htdemucs.onnx --weights 955717e8.safetensors --out stems/ song.wav
 
 See `ardour-stems --help` for region offsets and progress reporting.
 
@@ -71,6 +90,9 @@ See `ardour-stems --help` for region offsets and progress reporting.
 
 The code here is GPL-2.0-or-later, like Ardour. What it builds on, and what each
 part allows, is listed in [NOTICE.md](NOTICE.md). In short: all the code is free
-software, but **the pretrained Demucs weights have no clear licence**, so this
-repository does not distribute them. `scripts/make-model.sh` downloads them from
-Meta on your own machine.
+software, but **the pretrained Demucs weights have no clear licence**: their
+author says so in the Demucs README, because some of the training data was for
+research use only, and the 6-stem weights are likely non-commercial. So this
+repository does not distribute them; your machine downloads them from their
+author, as `pip install demucs` does. What you may do with them is between you
+and their author.

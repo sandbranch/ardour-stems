@@ -17,11 +17,19 @@ ONNX Runtime contains Apache-2.0 code (for example abseil, flatbuffers and onnx)
 Apache-2.0 cannot be combined with GPL-2.0-only code, so a binary that includes the
 private ONNX Runtime is distributed under GPL-3.0, which "or later" allows.
 
-## Used only to make the model, never shipped
+## The models in `models/`
 
-`scripts/make-model.sh` runs Demucs (Alexandre Défossez and Meta, MIT,
-github.com/adefossez/demucs) with PyTorch and ONNX Runtime's Python tools on your
-own machine.
+`htdemucs.onnx` and `htdemucs_6s.onnx` are the Demucs v4 network exported from
+Demucs's code (Alexandre Défossez and Meta, MIT, github.com/adefossez/demucs) by
+`scripts/make-weightless-model.py`. They hold no weights: every trained tensor
+is a reference to a byte range in the author's weights file, which the program
+is given at run time. What remains in them is computed by the code itself
+(position tables and indices).
+
+## Used only to make models, never shipped
+
+`scripts/make-weightless-model.py` and `scripts/make-model.sh` run Demucs with
+PyTorch and ONNX's and ONNX Runtime's Python tools.
 
 ## The model weights
 
@@ -35,5 +43,7 @@ likely falls under CC BY-NC. `htdemucs` was trained on MUSDB18-HQ plus 800 songs
 from Meta. MUSDB18-HQ (Zenodo 10.5281/zenodo.3338373) is "provided for educational
 purposes only".
 
-`scripts/make-model.sh` therefore downloads the weights from Meta's own server
-and converts them on your machine.
+They are therefore downloaded on your machine, with your consent, from their
+author's own Hugging Face repositories (adefossez/HTDemucs and
+adefossez/HTDemucs-6s, the source Demucs itself uses), or from Meta's server by
+`scripts/make-model.sh`.

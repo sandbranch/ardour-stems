@@ -58,7 +58,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
 with open(args.safetensors, "rb") as f:
     n = struct.unpack("<Q", f.read(8))[0]
-    header = json.loads(f.read(n))
+    header_bytes = f.read(n)
+    header = json.loads(header_bytes)
     data_start = 8 + n
     raw = f.read()
 
@@ -90,5 +91,10 @@ for t in inits:
 nodes = list(m.graph.node)
 del m.graph.node[:]
 m.graph.node.extend(casts + nodes)
+# The program compares these with the weights file it is given, so a file
+# for another model is refused instead of loading as nonsense.
+for k, v in (("weights_size", str(data_start + len(raw))), ("weights_header", header_bytes.decode("utf-8"))):
+    e = m.metadata_props.add()
+    e.key, e.value = k, v
 onnx.save(m, args.out)
 print(f"{args.out}: {len(inits)} weights, all read from {WEIGHTS_NAME}")

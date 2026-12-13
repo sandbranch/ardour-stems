@@ -232,8 +232,27 @@ std::vector<char> read_bytes(const std::string &path)
 // The name a weightless model gives its weights file (see scripts/make-weightless-model.py).
 const char *WEIGHTS_NAME = "weights.safetensors";
 
-// weights must outlive the model: ONNX Runtime reads the weights from it.
-std::unique_ptr<demucsonnx::demucs_model> load(const Options &o, std::vector<char> &weights)
+// A weightless model records the size and header of the weights file it was
+// made from (see scripts/make-weightless-model.py); a file for another model
+// could otherwise load without error and give nonsense.
+void check_weights(Ort::Session &sess, const std::vector<char> &weights, const Options &o)
+{
+    Ort::AllocatorWithDefaultOptions alloc;
+    Ort::ModelMetadata meta = sess.GetModelMetadata();
+    auto size = meta.LookupCustomMetadataMapAllocated("weights_size", alloc);
+    auto header = meta.LookupCustomMetadataMapAllocated("weights_header", alloc);
+    if (!size || !header)
+        throw std::runtime_error(o.model + " does not take a weights file; leave out --weights");
+    uint64_t n = 0;
+    if (weights.size() >= 8)
+        for (int i = 7; i >= 0; --i) n = (n << 8) | (unsigned char)weights[(size_t)i];
+    const std::string want = header.get();
+    if (std::to_string(weights.size()) != size.get() || n != want.size() ||
+        weights.size() < 8 + n || std::string(weights.data() + 8, (size_t)n) != want)
+        throw std::runtime_error(o.weights + " is not the weights file for " + o.model);
+}
+
+std::unique_ptr<demucsonnx::demucs_model> load(const Options &o)
 {
     Ort::SessionOptions opts;
     opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
@@ -241,12 +260,26 @@ std::unique_ptr<demucsonnx::demucs_model> load(const Options &o, std::vector<cha
     opts.SetIntraOpNumThreads(o.threads);
     auto model = std::make_unique<demucsonnx::demucs_model>();
     std::vector<char> data = read_bytes(o.model);
+    // Only needed while the session is made: ONNX Runtime copies the weights
+    // (checked by overwriting this buffer with NaN after loading).
+    std::vector<char> weights;
     if (!o.weights.empty()) {
         weights = read_bytes(o.weights);
         opts.AddExternalInitializersFromFilesInMemory({WEIGHTS_NAME}, {weights.data()}, {weights.size()});
     }
-    if (!demucsonnx::load_model(data, *model, opts))
-        throw std::runtime_error("cannot load model " + o.model);
+    try {
+        if (!demucsonnx::load_model(data, *model, opts))
+            throw std::runtime_error("cannot load model " + o.model);
+    } catch (const Ort::Exception &e) {
+        const std::string what = e.what();
+        if (o.weights.empty() && what.find("xternal data") != std::string::npos)
+            throw std::runtime_error(o.model + " has no weights in it; give them with --weights FILE");
+        if (!o.weights.empty() && what.find("xternal initializer") != std::string::npos)
+            throw std::runtime_error(o.weights + " is not the weights file for " + o.model);
+        throw std::runtime_error("cannot load model " + o.model + ": " + what);
+    }
+    if (!weights.empty())
+        check_weights(*model->sess, weights, o);
     return model;
 }
 
@@ -277,14 +310,12 @@ void run(const Options &o, std::ostream &results)
 {
     report(o.progress_file, "0");
     const Stereo in = read_input(o);
-    std::vector<char> weights;
-    auto model = load(o, weights);
+    auto model = load(o);
     const int model_rate = demucsonnx::SUPPORTED_SAMPLE_RATE;
     const size_t model_frames = (size_t)std::llround((double)in.frames() * model_rate / in.rate);
     const std::vector<std::vector<float>> stems =
         separate(o, *model, resample(in.samples, in.rate, model_rate, model_frames));
     model.reset();
-    weights = {};
 
     fs::create_directories(o.out_dir);
     const int n = (int)stems.size();
