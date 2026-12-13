@@ -13,50 +13,80 @@ pkg_check_modules(SAMPLERATE REQUIRED IMPORTED_TARGET samplerate)
 find_package(Eigen3 3.4 REQUIRED NO_MODULE)
 find_package(Threads REQUIRED)
 
-# ONNX Runtime: Microsoft's prebuilt CPU release, unless ONNXRUNTIME_ROOT points
-# at another install (it must contain include/ and lib/).
+# ONNX Runtime, one of three ways:
+#  - default: Microsoft's prebuilt CPU release, downloaded and installed privately
+#    next to the program (x86_64 and aarch64 Linux);
+#  - ONNXRUNTIME_ROOT: another install of that layout (include/ and lib/);
+#  - USE_SYSTEM_ONNXRUNTIME: the distribution's package (Debian/Ubuntu:
+#    libonnxruntime-dev), found through its CMake config.
+option(USE_SYSTEM_ONNXRUNTIME "Use the system ONNX Runtime package" OFF)
 set(ONNXRUNTIME_ROOT "" CACHE PATH "Existing ONNX Runtime install to use instead of downloading")
-if(NOT ONNXRUNTIME_ROOT)
-  include(FetchContent)
-  FetchContent_Declare(onnxruntime
-    URL https://github.com/microsoft/onnxruntime/releases/download/v1.30.0/onnxruntime-linux-x64-1.30.0.tgz
-    URL_HASH SHA256=a5ed5a3cac51fbb2e90da632ae43d19212faaa20e76484e62bcb7c23ddb3b3fd
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-  FetchContent_MakeAvailable(onnxruntime)
-  set(ONNXRUNTIME_ROOT ${onnxruntime_SOURCE_DIR})
+
+if(USE_SYSTEM_ONNXRUNTIME)
+  find_package(onnxruntime REQUIRED)
+  get_target_property(ORT_INCLUDE onnxruntime::onnxruntime INTERFACE_INCLUDE_DIRECTORIES)
+  find_path(ORT_HEADER_DIR onnxruntime_cxx_api.h PATHS ${ORT_INCLUDE} PATH_SUFFIXES onnxruntime REQUIRED NO_DEFAULT_PATH)
+  set(ORT_TARGET onnxruntime::onnxruntime)
+else()
+  if(NOT ONNXRUNTIME_ROOT)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+      set(ORT_ARCH x64)
+      set(ORT_SHA256 a5ed5a3cac51fbb2e90da632ae43d19212faaa20e76484e62bcb7c23ddb3b3fd)
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+      set(ORT_ARCH aarch64)
+      set(ORT_SHA256 e16a27a8ed330bbc698df7330b0cf56e722f354e3bcc92118682c74ef3c3e3da)
+    else()
+      message(FATAL_ERROR "No ONNX Runtime download for ${CMAKE_SYSTEM_PROCESSOR}; "
+                          "set ONNXRUNTIME_ROOT or USE_SYSTEM_ONNXRUNTIME")
+    endif()
+    include(FetchContent)
+    FetchContent_Declare(onnxruntime
+      URL https://github.com/microsoft/onnxruntime/releases/download/v1.30.0/onnxruntime-linux-${ORT_ARCH}-1.30.0.tgz
+      URL_HASH SHA256=${ORT_SHA256}
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(onnxruntime)
+    set(ONNXRUNTIME_ROOT ${onnxruntime_SOURCE_DIR})
+  endif()
+  set(ORT_HEADER_DIR ${ONNXRUNTIME_ROOT}/include)
+  add_library(onnxruntime SHARED IMPORTED)
+  set_target_properties(onnxruntime PROPERTIES
+    IMPORTED_LOCATION ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so
+    INTERFACE_INCLUDE_DIRECTORIES ${ORT_HEADER_DIR})
+  set(ORT_TARGET onnxruntime)
 endif()
 
 # demucs.onnx includes <onnxruntime/core/session/...>, the ONNX Runtime source-tree
-# layout. Release packages ship those headers flat in include/, so map one onto the other.
+# layout. Installed packages ship those headers flat, so map one onto the other.
 set(ORT_SHIM ${CMAKE_BINARY_DIR}/ort-shim)
 file(MAKE_DIRECTORY ${ORT_SHIM}/onnxruntime/core)
-file(CREATE_LINK ${ONNXRUNTIME_ROOT}/include ${ORT_SHIM}/onnxruntime/core/session SYMBOLIC)
-
-add_library(onnxruntime SHARED IMPORTED)
-set_target_properties(onnxruntime PROPERTIES
-  IMPORTED_LOCATION ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so
-  INTERFACE_INCLUDE_DIRECTORIES "${ONNXRUNTIME_ROOT}/include;${ORT_SHIM}")
+file(REMOVE ${ORT_SHIM}/onnxruntime/core/session)
+file(CREATE_LINK ${ORT_HEADER_DIR} ${ORT_SHIM}/onnxruntime/core/session SYMBOLIC)
 
 # demucs.onnx inference library (upstream sources, unmodified).
 set(DEMUCS_ONNX ${CMAKE_SOURCE_DIR}/third_party/demucs.onnx)
 file(GLOB DEMUCS_ONNX_SOURCES ${DEMUCS_ONNX}/src/*.cpp)
 add_library(demucsonnx STATIC ${DEMUCS_ONNX_SOURCES})
 target_include_directories(demucsonnx PUBLIC ${DEMUCS_ONNX}/src)
-target_link_libraries(demucsonnx PUBLIC onnxruntime Eigen3::Eigen)
+target_include_directories(demucsonnx PUBLIC ${ORT_SHIM})
+target_link_libraries(demucsonnx PUBLIC ${ORT_TARGET} Eigen3::Eigen)
 target_compile_options(demucsonnx PRIVATE -w)   # upstream code; its warnings are not ours to fix here
 
 add_executable(ardour-stems src/main.cpp)
 target_link_libraries(ardour-stems PRIVATE demucsonnx PkgConfig::SNDFILE PkgConfig::SAMPLERATE Threads::Threads)
 target_compile_options(ardour-stems PRIVATE -Wall -Wextra)
-# Find libonnxruntime next to the binary (installed layout) or in the build tree.
-set_target_properties(ardour-stems PROPERTIES
-  BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
-  INSTALL_RPATH "$ORIGIN/../lib/ardour-stems")  # fixed dir: Debian's LIBDIR is lib/<triplet>
+if(NOT USE_SYSTEM_ONNXRUNTIME)
+  # Find the private libonnxruntime next to the binary (installed layout) or in the build tree.
+  set_target_properties(ardour-stems PROPERTIES
+    BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
+    INSTALL_RPATH "$ORIGIN/../lib/ardour-stems")  # fixed dir: Debian's LIBDIR is lib/<triplet>
+endif()
 
 include(GNUInstallDirs)
 install(TARGETS ardour-stems RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so.1 ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so.1.30.0
-  DESTINATION lib/ardour-stems)
+if(NOT USE_SYSTEM_ONNXRUNTIME)
+  file(GLOB ORT_LIBS ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so.*)
+  install(FILES ${ORT_LIBS} DESTINATION lib/ardour-stems)
+endif()
 install(FILES lua/ardour_stems.lua DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-stems)
 # Models made by scripts/make-model.sh, copied (not linked) so the install
 # survives the build tree being moved or cleaned. Run that script first.

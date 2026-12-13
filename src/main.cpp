@@ -12,14 +12,14 @@
 #include <sndfile.h>
 
 #include <algorithm>
-#include <cstdio>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -35,16 +35,18 @@ struct Options {
     long long start = 0;      // in session samples
     long long length = -1;    // in session samples, -1 = to end of file
     double session_rate = 0;  // 0 = start/length are already in file samples
+    double gain = 1.0;        // applied to the stems, e.g. the region's own gain
     int threads = 0;          // 0 = ONNX Runtime default
 };
 
 void usage(const char *argv0)
 {
-    std::cerr <<
+    std::cout <<
         "usage: " << argv0 << " --model FILE --out DIR [options] INPUT [INPUT2]\n"
         "\n"
         "Splits INPUT into stems with Demucs v4. Two mono INPUTs are treated as\n"
-        "left and right, which is how Ardour stores a stereo region.\n"
+        "left and right, which is how Ardour stores a stereo region. Prints the\n"
+        "path of each stem written, one per line, on stdout.\n"
         "\n"
         "  --model FILE        htdemucs .ort or .onnx model\n"
         "  --out DIR           where to write '<name> <stem>.wav'\n"
@@ -52,6 +54,7 @@ void usage(const char *argv0)
         "  --start N           first sample to use (default: 0)\n"
         "  --length N          number of samples to use (default: to the end)\n"
         "  --session-rate HZ   start/length are at this rate, not the file's\n"
+        "  --gain G            multiply the stems by G (default: 1)\n"
         "  --progress FILE     keep FILE updated with progress 0..1, then 'done'\n"
         "                      or 'error: ...'; for callers that poll\n"
         "  --threads N         CPU threads (default: all cores)\n";
@@ -72,6 +75,7 @@ Options parse(int argc, char **argv)
         else if (a == "--start") o.start = std::stoll(next());
         else if (a == "--length") o.length = std::stoll(next());
         else if (a == "--session-rate") o.session_rate = std::stod(next());
+        else if (a == "--gain") o.gain = std::stod(next());
         else if (a == "--progress") o.progress_file = next();
         else if (a == "--threads") o.threads = std::stoi(next());
         else if (a == "-h" || a == "--help") { usage(argv[0]); std::exit(0); }
@@ -80,6 +84,8 @@ Options parse(int argc, char **argv)
     }
     if (o.model.empty() || o.out_dir.empty() || o.inputs.empty() || o.inputs.size() > 2)
         throw std::runtime_error("need --model, --out and one or two inputs (see --help)");
+    if (o.start < 0 || o.session_rate < 0 || o.threads < 0 || !std::isfinite(o.gain))
+        throw std::runtime_error("--start, --session-rate, --threads and --gain must be sensible numbers");
     return o;
 }
 
@@ -92,65 +98,67 @@ void report(const std::string &path, const std::string &text)
     fs::rename(tmp, path);
 }
 
-struct Audio {
+struct SndFile {
+    SNDFILE *f = nullptr;
+    SF_INFO info{};
+    explicit SndFile(const std::string &path)
+    {
+        f = sf_open(path.c_str(), SFM_READ, &info);
+        if (!f) throw std::runtime_error("cannot open " + path + ": " + sf_strerror(nullptr));
+    }
+    ~SndFile() { sf_close(f); }
+    SndFile(const SndFile &) = delete;
+    SndFile &operator=(const SndFile &) = delete;
+};
+
+// Interleaved stereo audio.
+struct Stereo {
     int rate = 0;
-    std::vector<float> left, right;
+    std::vector<float> samples;
+    size_t frames() const { return samples.size() / 2; }
 };
 
 // Reads [start, start+length) of the inputs as stereo. One stereo file is used
-// as is, one mono file is duplicated to both sides, two mono files become L and R.
-Audio read_input(const Options &o)
+// as is (extra channels ignored), one mono file is copied to both sides, two
+// mono files become left and right.
+Stereo read_input(const Options &o)
 {
-    struct File { SNDFILE *f; SF_INFO info; };
-    std::vector<File> files;
-    for (auto &p : o.inputs) {
-        SF_INFO info{};
-        SNDFILE *f = sf_open(p.c_str(), SFM_READ, &info);
-        if (!f) throw std::runtime_error("cannot open " + p + ": " + sf_strerror(nullptr));
-        files.push_back({f, info});
-    }
-    auto close_all = [&] { for (auto &f : files) sf_close(f.f); };
+    std::vector<std::unique_ptr<SndFile>> files;
+    for (auto &p : o.inputs) files.push_back(std::make_unique<SndFile>(p));
 
-    const int rate = files[0].info.samplerate;
-    const sf_count_t frames = files[0].info.frames;
-    for (auto &f : files) {
-        if (f.info.samplerate != rate || f.info.frames != frames) {
-            close_all();
+    const int rate = files[0]->info.samplerate;
+    const sf_count_t frames = files[0]->info.frames;
+    for (auto &f : files)
+        if (f->info.samplerate != rate || f->info.frames != frames)
             throw std::runtime_error("inputs differ in sample rate or length");
-        }
-    }
-    if (files.size() == 2 && (files[0].info.channels != 1 || files[1].info.channels != 1)) {
-        close_all();
+    if (files.size() == 2 && (files[0]->info.channels != 1 || files[1]->info.channels != 1))
         throw std::runtime_error("two inputs must both be mono (left and right)");
-    }
 
     // Ardour positions are in session samples; sources can be at another rate.
     const double scale = o.session_rate > 0 ? rate / o.session_rate : 1.0;
-    sf_count_t start = (sf_count_t)(o.start * scale + 0.5);
-    sf_count_t count = o.length < 0 ? frames - start : (sf_count_t)(o.length * scale + 0.5);
-    start = std::clamp<sf_count_t>(start, 0, frames);
+    sf_count_t start = std::clamp<sf_count_t>(std::llround(o.start * scale), 0, frames);
+    sf_count_t count = o.length < 0 ? frames - start : std::llround(o.length * scale);
     count = std::clamp<sf_count_t>(count, 0, frames - start);
-    if (count == 0) { close_all(); throw std::runtime_error("nothing to separate (empty range)"); }
+    if (count == 0) throw std::runtime_error("nothing to separate (empty range)");
 
-    Audio a;
+    Stereo a;
     a.rate = rate;
-    a.left.resize(count);
-    a.right.resize(count);
+    a.samples.resize((size_t)count * 2);
     for (size_t k = 0; k < files.size(); ++k) {
-        const int ch = files[k].info.channels;
+        SndFile &f = *files[k];
+        const int ch = f.info.channels;
         std::vector<float> buf((size_t)count * ch);
-        sf_seek(files[k].f, start, SEEK_SET);
-        sf_count_t got = sf_readf_float(files[k].f, buf.data(), count);
-        for (sf_count_t i = 0; i < got; ++i) {
+        if (sf_seek(f.f, start, SEEK_SET) < 0 || sf_readf_float(f.f, buf.data(), count) != count)
+            throw std::runtime_error("cannot read " + o.inputs[k] + ": " + sf_strerror(f.f));
+        for (sf_count_t i = 0; i < count; ++i) {
             if (files.size() == 2) {
-                (k == 0 ? a.left : a.right)[i] = buf[i];
+                a.samples[2 * i + k] = buf[i];
             } else {
-                a.left[i] = buf[i * ch];
-                a.right[i] = buf[i * ch + (ch > 1 ? 1 : 0)];
+                a.samples[2 * i] = buf[i * ch];
+                a.samples[2 * i + 1] = buf[i * ch + (ch > 1 ? 1 : 0)];
             }
         }
     }
-    close_all();
     return a;
 }
 
@@ -181,68 +189,101 @@ void write_wav(const fs::path &path, const std::vector<float> &interleaved, int 
     info.format = SF_FORMAT_WAV | SF_FORMAT_FLOAT;
     SNDFILE *f = sf_open(path.c_str(), SFM_WRITE, &info);
     if (!f) throw std::runtime_error("cannot write " + path.string() + ": " + sf_strerror(nullptr));
-    sf_writef_float(f, interleaved.data(), (sf_count_t)(interleaved.size() / 2));
+    const sf_count_t frames = (sf_count_t)(interleaved.size() / 2);
+    const sf_count_t written = sf_writef_float(f, interleaved.data(), frames);
     sf_close(f);
+    if (written != frames) throw std::runtime_error("cannot write " + path.string() + " (disk full?)");
 }
 
-const char *stem_name(int i, int n)
+std::string stem_name(int i, int n)
 {
-    static const char *four[] = {"drums", "bass", "other", "vocals"};
-    static const char *six[] = {"drums", "bass", "other", "vocals", "guitar", "piano"};
-    return n == 6 ? six[i] : four[i];
+    static const char *names[] = {"drums", "bass", "other", "vocals", "guitar", "piano"};
+    if ((n == 4 || n == 6) && i < n) return names[i];
+    return "stem " + std::to_string(i + 1);
 }
 
-int run(const Options &o)
+// Demucs normalises its input by the standard deviation of the mono mix, so
+// input whose mix never varies (digital silence, a constant offset, or a stereo
+// pair with one side polarity-inverted) comes back as NaN.
+bool mix_is_constant(const std::vector<float> &v)
 {
-    report(o.progress_file, "0");
-    Audio in = read_input(o);
-    const size_t frames = in.left.size();
-    const int model_rate = demucsonnx::SUPPORTED_SAMPLE_RATE;
+    if (v.size() < 4) return true;  // fewer than two frames: no deviation to divide by
+    const float first = v[0] + v[1];
+    for (size_t i = 2; i + 1 < v.size(); i += 2)
+        if (v[i] + v[i + 1] != first) return false;
+    return true;
+}
 
-    std::vector<float> inter(frames * 2);
-    for (size_t i = 0; i < frames; ++i) { inter[2 * i] = in.left[i]; inter[2 * i + 1] = in.right[i]; }
-    const size_t model_frames = (size_t)((double)frames * model_rate / in.rate + 0.5);
-    std::vector<float> at_model = resample(inter, in.rate, model_rate, model_frames);
+std::vector<char> read_bytes(const std::string &path)
+{
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) throw std::runtime_error("cannot open model " + path);
+    std::vector<char> data((size_t)f.tellg());
+    f.seekg(0);
+    if (!f.read(data.data(), (std::streamsize)data.size()))
+        throw std::runtime_error("cannot read model " + path);
+    return data;
+}
 
-    Eigen::MatrixXf audio(2, (Eigen::Index)model_frames);
-    for (size_t i = 0; i < model_frames; ++i) { audio(0, i) = at_model[2 * i]; audio(1, i) = at_model[2 * i + 1]; }
-
-    std::ifstream mf(o.model, std::ios::binary | std::ios::ate);
-    if (!mf) throw std::runtime_error("cannot open model " + o.model);
-    std::vector<char> model_data((size_t)mf.tellg());
-    mf.seekg(0);
-    mf.read(model_data.data(), (std::streamsize)model_data.size());
-
+std::unique_ptr<demucsonnx::demucs_model> load(const Options &o)
+{
     Ort::SessionOptions opts;
     opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
     opts.SetExecutionMode(ExecutionMode::ORT_PARALLEL);  // sequential mode peaked at 3.7x the memory (5.2 GB vs 1.4 GB on 30 s)
     opts.SetIntraOpNumThreads(o.threads);
-    demucsonnx::demucs_model model;
-    if (!demucsonnx::load_model(model_data, model, opts))
+    auto model = std::make_unique<demucsonnx::demucs_model>();
+    std::vector<char> data = read_bytes(o.model);
+    if (!demucsonnx::load_model(data, *model, opts))
         throw std::runtime_error("cannot load model " + o.model);
-    model_data.clear();
-    model_data.shrink_to_fit();
+    return model;
+}
 
-    const std::string progress_file = o.progress_file;
+// Runs Demucs on interleaved stereo at the model rate; returns one interleaved
+// stereo vector per stem, the same length as the input.
+std::vector<std::vector<float>> separate(const Options &o, demucsonnx::demucs_model &model,
+                                         const std::vector<float> &mix)
+{
+    const size_t frames = mix.size() / 2;
+    std::vector<std::vector<float>> stems(model.nb_sources, std::vector<float>(frames * 2, 0.0f));
+    if (mix_is_constant(mix)) return stems;  // nothing to separate: silent stems
+
+    Eigen::MatrixXf audio(2, (Eigen::Index)frames);
+    for (size_t i = 0; i < frames; ++i) { audio(0, i) = mix[2 * i]; audio(1, i) = mix[2 * i + 1]; }
+
     Eigen::Tensor3dXf out = demucsonnx::demucs_inference(model, audio,
-        [&](float p, const std::string &) { report(progress_file, std::to_string(std::min(p, 1.0f))); });
+        [&](float p, const std::string &) { report(o.progress_file, std::to_string(std::clamp(p, 0.0f, 1.0f))); });
+
+    for (int s = 0; s < model.nb_sources; ++s)
+        for (size_t i = 0; i < frames; ++i) {
+            stems[s][2 * i] = out(s, 0, (Eigen::Index)i);
+            stems[s][2 * i + 1] = out(s, 1, (Eigen::Index)i);
+        }
+    return stems;
+}
+
+void run(const Options &o, std::ostream &results)
+{
+    report(o.progress_file, "0");
+    const Stereo in = read_input(o);
+    auto model = load(o);
+    const int model_rate = demucsonnx::SUPPORTED_SAMPLE_RATE;
+    const size_t model_frames = (size_t)std::llround((double)in.frames() * model_rate / in.rate);
+    const std::vector<std::vector<float>> stems =
+        separate(o, *model, resample(in.samples, in.rate, model_rate, model_frames));
+    model.reset();
 
     fs::create_directories(o.out_dir);
-    const int n = model.nb_sources;
+    const int n = (int)stems.size();
     for (int s = 0; s < n; ++s) {
-        std::vector<float> stem(model_frames * 2);
-        for (size_t i = 0; i < model_frames; ++i) {
-            stem[2 * i] = out(s, 0, (Eigen::Index)i);
-            stem[2 * i + 1] = out(s, 1, (Eigen::Index)i);
-        }
         // Back to the source's rate and exact length, so the stems line up with the region.
-        std::vector<float> back = resample(stem, model_rate, in.rate, frames);
+        std::vector<float> back = resample(stems[s], model_rate, in.rate, in.frames());
+        if (o.gain != 1.0)
+            for (float &x : back) x *= (float)o.gain;
         fs::path p = fs::path(o.out_dir) / (o.name + " " + stem_name(s, n) + ".wav");
         write_wav(p, back, in.rate);
-        std::cout << p.string() << '\n';
+        results << p.string() << std::endl;
     }
     report(o.progress_file, "done");
-    return 0;
 }
 
 } // namespace
@@ -252,7 +293,12 @@ int main(int argc, char **argv)
     Options o;
     try {
         o = parse(argc, argv);
-        return run(o);
+        // stdout carries only the list of stems written. demucs.onnx prints
+        // status lines on std::cout, so those go to stderr instead.
+        std::ostream results(std::cout.rdbuf());
+        std::cout.rdbuf(std::cerr.rdbuf());
+        run(o, results);
+        return 0;
     } catch (const std::exception &e) {
         std::cerr << "ardour-stems: " << e.what() << '\n';
         try { report(o.progress_file, std::string("error: ") + e.what()); } catch (...) {}

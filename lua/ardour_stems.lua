@@ -8,6 +8,16 @@ ardour {
 
 function factory () return function ()
 
+	local function fail (msg)
+		LuaDialog.Message ("Separate Stems", msg, LuaDialog.MessageType.Error, LuaDialog.ButtonType.Close):run ()
+	end
+
+	-- os.execute is missing when Ardour's Lua sandbox is on, and on Windows.
+	if not os.execute then
+		fail ("Separate Stems runs an external program, which Ardour's Lua sandbox does not allow. Set sandbox-all-lua-scripts to 0 in Ardour's ui_config file to turn the sandbox off.")
+		return
+	end
+
 	local function exists (path)
 		return path ~= "" and ARDOUR.LuaAPI.file_test (path, ARDOUR.LuaAPI.FileTest.Exists)
 	end
@@ -29,11 +39,19 @@ function factory () return function ()
 		if not f then return nil end
 		local s = f:read ("*a")
 		f:close ()
+		s = string.gsub (s, "%s+$", "")
+		if s == "" then return nil end
 		return s
 	end
 
-	local function fail (msg)
-		LuaDialog.Message ("Separate Stems", msg, LuaDialog.MessageType.Error, LuaDialog.ButtonType.Close):run ()
+	-- Polls every 0.1 s for up to `seconds`, until `path` has content.
+	local function wait_for (path, seconds)
+		for _ = 1, seconds * 10 do
+			local s = read_file (path)
+			if s then return s end
+			ARDOUR.LuaAPI.usleep (100000)
+		end
+		return nil
 	end
 
 	local home = os.getenv ("HOME") or ""
@@ -47,11 +65,11 @@ function factory () return function ()
 		"/usr/local/share/ardour-stems/htdemucs.ort",
 		"/usr/share/ardour-stems/htdemucs.ort",
 	})
-	if not binary or not exists (binary) then
+	if not binary then
 		fail ("Cannot find the ardour-stems program. Install it to ~/.local/bin or /usr/bin.")
 		return
 	end
-	if not model or not exists (model) then
+	if not model then
 		fail ("Cannot find the Demucs model (htdemucs.ort). Install it to ~/.local/share/ardour-stems or /usr/share/ardour-stems.")
 		return
 	end
@@ -67,12 +85,17 @@ function factory () return function ()
 		return
 	end
 
-	local rate = Session:nominal_sample_rate ()
-	local work = "/tmp/ardour-stems/" .. os.time ()
+	-- Work inside the session folder: it is ours, writable, and on the disk the
+	-- audio lives on. Import copies the stems into the session, so the folder
+	-- is removed again at the end.
+	local work = string.gsub (Session:path (), "/+$", "") .. "/stems-work-" .. os.time ()
 	os.execute ("mkdir -p " .. q (work))
+	local function cleanup ()
+		os.execute ("rm -rf " .. q (work))
+	end
 
+	local rate = Session:nominal_sample_rate ()
 	local pdialog = LuaDialog.ProgressWindow ("Separate Stems", true)
-	local canceled = false
 
 	for i, r in ipairs (regions) do
 		local ar = r:to_audioregion ()
@@ -82,51 +105,61 @@ function factory () return function ()
 			inputs = inputs .. " " .. q (r:source (c):to_filesource ():path ())
 		end
 
-		local name = string.gsub (r:name (), "[/\\]", "_")
 		local dir = work .. "/" .. i
 		local progress = dir .. ".progress"
 		local cmd = q (binary)
 			.. " --model " .. q (model)
 			.. " --out " .. q (dir)
-			.. " --name " .. q (name)
+			.. " --name " .. q ((string.gsub (r:name (), "[/\\]", "_")))
 			.. " --start " .. r:start ():samples ()
 			.. " --length " .. r:length ():samples ()
 			.. " --session-rate " .. rate
+			.. " --gain " .. ar:scale_amplitude ()
 			.. " --progress " .. q (progress)
 			.. inputs
 			.. " > " .. q (dir .. ".files") .. " 2> " .. q (dir .. ".log")
-		-- Run in the background so the progress window stays alive; keep the pid for cancel.
-		os.execute (cmd .. " & echo $! > " .. q (dir .. ".pid"))
+		-- Run in the background so the progress window stays alive. The wrapper
+		-- keeps the program's pid (for cancel) and its exit status, so a crash
+		-- is noticed even though it never writes 'done' or 'error:'. Both files
+		-- are written under another name and renamed, so they are never read half
+		-- written.
+		local pidf, statusf = dir .. ".pid", dir .. ".status"
+		os.execute ("( " .. cmd .. " & echo $! > " .. q (pidf .. ".tmp") .. "; mv " .. q (pidf .. ".tmp") .. " " .. q (pidf)
+			.. "; wait $!; echo $? > " .. q (statusf .. ".tmp") .. "; mv " .. q (statusf .. ".tmp") .. " " .. q (statusf) .. " ) &")
 
 		local label = string.format ("Separating '%s' (%d of %d)", r:name (), i, #regions)
-		local state = "0"
+		local status
 		while true do
-			state = read_file (progress) or "0"
-			state = string.gsub (state, "%s+$", "")
-			if state == "done" or string.sub (state, 1, 6) == "error:" then break end
-			local frac = (tonumber (state) or 0) / #regions + (i - 1) / #regions
+			status = read_file (statusf)
+			if status then break end
+			local frac = ((tonumber (read_file (progress)) or 0) + i - 1) / #regions
 			if pdialog:progress (frac, label) or pdialog:canceled () then
-				local pid = read_file (dir .. ".pid")
-				if pid then os.execute ("kill " .. string.gsub (pid, "%s+", "")) end
-				canceled = true
-				break
+				local pid = wait_for (pidf, 5)
+				if pid then os.execute ("kill " .. pid) end
+				-- Delete the work folder only once the program has gone, or it
+				-- would create it again.
+				wait_for (statusf, 10)
+				pdialog:done ()
+				cleanup ()
+				return
 			end
 			ARDOUR.LuaAPI.usleep (200000)
 		end
-		if canceled then break end
-
-		if state ~= "done" then
-			pdialog:done ()
-			fail ("Separating '" .. r:name () .. "' failed:\n" .. (read_file (dir .. ".log") or state))
-			return
-		end
+		local state = read_file (progress) or ""
 
 		-- The program prints one stem path per line on stdout.
 		local files = C.StringVector ()
 		for line in string.gmatch (read_file (dir .. ".files") or "", "[^\n]+") do
-			if string.sub (line, -4) == ".wav" and exists (line) then
-				files:push_back (line)
-			end
+			if exists (line) then files:push_back (line) end
+		end
+
+		if status ~= "0" or state ~= "done" or files:empty () then
+			pdialog:done ()
+			local log = read_file (dir .. ".log") or ""
+			if log == "" then log = "the program stopped with status " .. status end
+			fail ("Separating '" .. r:name () .. "' failed:\n" .. log)
+			cleanup ()
+			return
 		end
 
 		Editor:do_import (files,
@@ -136,4 +169,5 @@ function factory () return function ()
 	end
 
 	pdialog:done ()
+	cleanup ()
 end end

@@ -19,6 +19,7 @@ mode that sends the work to your own GPU server is planned.
 - `src/main.cpp`: the `ardour-stems` program. Reads the region with libsndfile,
   resamples with libsamplerate (the same two libraries Ardour uses), runs Demucs,
   and writes one WAV per stem at the region's own sample rate and exact length.
+  The region's gain is applied to the stems; its envelope and fades are not.
 - `third_party/demucs.onnx`: upstream inference code, used unmodified.
 
 ## Build
@@ -32,8 +33,12 @@ libsamplerate and Eigen 3.4. On Ubuntu or Debian:
     cmake -S . -B build
     cmake --build build
 
-CMake downloads Microsoft's ONNX Runtime 1.30 CPU release (pinned by hash).
-Point `-DONNXRUNTIME_ROOT=` at another install to use that instead.
+CMake downloads Microsoft's ONNX Runtime 1.30 CPU release for x86_64 or aarch64
+(pinned by hash) and installs it privately next to the program. Alternatives:
+
+- `-DUSE_SYSTEM_ONNXRUNTIME=ON` uses the distribution's package instead
+  (`sudo apt install libonnxruntime-dev`; tested with Ubuntu 26.04's 1.23).
+- `-DONNXRUNTIME_ROOT=/path` uses another install with `include/` and `lib/`.
 
 ## Model
 
