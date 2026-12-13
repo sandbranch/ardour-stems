@@ -28,6 +28,7 @@ namespace {
 
 struct Options {
     std::string model;
+    std::string weights;      // safetensors file for a model built without weights
     std::string out_dir;
     std::string name = "stems";
     std::string progress_file;
@@ -49,6 +50,8 @@ void usage(const char *argv0)
         "path of each stem written, one per line, on stdout.\n"
         "\n"
         "  --model FILE        htdemucs .ort or .onnx model\n"
+        "  --weights FILE      the weights, for a model made without them\n"
+        "                      (the Demucs author's .safetensors file)\n"
         "  --out DIR           where to write '<name> <stem>.wav'\n"
         "  --name NAME         file name prefix (default: stems)\n"
         "  --start N           first sample to use (default: 0)\n"
@@ -70,6 +73,7 @@ Options parse(int argc, char **argv)
             return argv[++i];
         };
         if (a == "--model") o.model = next();
+        else if (a == "--weights") o.weights = next();
         else if (a == "--out") o.out_dir = next();
         else if (a == "--name") o.name = next();
         else if (a == "--start") o.start = std::stoll(next());
@@ -217,15 +221,19 @@ bool mix_is_constant(const std::vector<float> &v)
 std::vector<char> read_bytes(const std::string &path)
 {
     std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f) throw std::runtime_error("cannot open model " + path);
+    if (!f) throw std::runtime_error("cannot open " + path);
     std::vector<char> data((size_t)f.tellg());
     f.seekg(0);
     if (!f.read(data.data(), (std::streamsize)data.size()))
-        throw std::runtime_error("cannot read model " + path);
+        throw std::runtime_error("cannot read " + path);
     return data;
 }
 
-std::unique_ptr<demucsonnx::demucs_model> load(const Options &o)
+// The name a weightless model gives its weights file (see scripts/make-weightless-model.py).
+const char *WEIGHTS_NAME = "weights.safetensors";
+
+// weights must outlive the model: ONNX Runtime reads the weights from it.
+std::unique_ptr<demucsonnx::demucs_model> load(const Options &o, std::vector<char> &weights)
 {
     Ort::SessionOptions opts;
     opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
@@ -233,6 +241,10 @@ std::unique_ptr<demucsonnx::demucs_model> load(const Options &o)
     opts.SetIntraOpNumThreads(o.threads);
     auto model = std::make_unique<demucsonnx::demucs_model>();
     std::vector<char> data = read_bytes(o.model);
+    if (!o.weights.empty()) {
+        weights = read_bytes(o.weights);
+        opts.AddExternalInitializersFromFilesInMemory({WEIGHTS_NAME}, {weights.data()}, {weights.size()});
+    }
     if (!demucsonnx::load_model(data, *model, opts))
         throw std::runtime_error("cannot load model " + o.model);
     return model;
@@ -265,12 +277,14 @@ void run(const Options &o, std::ostream &results)
 {
     report(o.progress_file, "0");
     const Stereo in = read_input(o);
-    auto model = load(o);
+    std::vector<char> weights;
+    auto model = load(o, weights);
     const int model_rate = demucsonnx::SUPPORTED_SAMPLE_RATE;
     const size_t model_frames = (size_t)std::llround((double)in.frames() * model_rate / in.rate);
     const std::vector<std::vector<float>> stems =
         separate(o, *model, resample(in.samples, in.rate, model_rate, model_frames));
     model.reset();
+    weights = {};
 
     fs::create_directories(o.out_dir);
     const int n = (int)stems.size();
