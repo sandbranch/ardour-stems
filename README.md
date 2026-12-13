@@ -69,4 +69,8 @@ See `ardour-stems --help` for region offsets and progress reporting.
 
 ## Licence
 
-GPL-2.0-or-later, like Ardour. Demucs and demucs.onnx are MIT licensed.
+The code here is GPL-2.0-or-later, like Ardour. What it builds on, and what each
+part allows, is listed in [NOTICE.md](NOTICE.md). In short: all the code is free
+software, but **the pretrained Demucs weights have no clear licence**, so this
+repository does not distribute them. `scripts/make-model.sh` downloads them from
+Meta on your own machine.

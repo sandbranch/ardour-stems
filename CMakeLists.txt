@@ -86,7 +86,13 @@ install(TARGETS ardour-stems RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(NOT USE_SYSTEM_ONNXRUNTIME)
   file(GLOB ORT_LIBS ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so.*)
   install(FILES ${ORT_LIBS} DESTINATION lib/ardour-stems)
+  # Its MIT licence and the Apache-2.0 parts inside it require these notices
+  # to travel with every copy of the library.
+  install(FILES ${ONNXRUNTIME_ROOT}/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR}/onnxruntime OPTIONAL)
+  install(FILES ${ONNXRUNTIME_ROOT}/ThirdPartyNotices.txt DESTINATION ${CMAKE_INSTALL_DOCDIR}/onnxruntime OPTIONAL)
 endif()
+install(FILES LICENSE NOTICE.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(FILES third_party/demucs.onnx/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR}/demucs.onnx)
 install(FILES lua/ardour_stems.lua DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-stems)
 # Models made by scripts/make-model.sh, copied (not linked) so the install
 # survives the build tree being moved or cleaned. Run that script first.
