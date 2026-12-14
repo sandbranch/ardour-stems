@@ -195,7 +195,8 @@ function factory () return function ()
 			"Separate Stems needs the Demucs model weights (" .. mb .. " MB). They are downloaded once from "
 			.. "the Demucs author's page, " .. where .. ", and kept in " .. user_dir .. ".\n\n"
 			.. "The author has not given the weights a licence: the Demucs README says their licence "
-			.. "is unclear, because some of the training data was for research use only.\n\n"
+			.. "is unclear, because some of the training data was for research use only. If you plan "
+			.. "to release music made with these stems commercially, check this first.\n\n"
 			.. "Download them now?",
 			LuaDialog.MessageType.Question, LuaDialog.ButtonType.Yes_No):run ()
 		if ok ~= LuaDialog.Response.Yes then return end
