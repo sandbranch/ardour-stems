@@ -216,7 +216,7 @@ void write_wav(const fs::path &path, const std::vector<float> &interleaved, int 
     info.samplerate = rate;
     info.channels = 2;
     info.format = SF_FORMAT_WAV | SF_FORMAT_FLOAT;
-    SNDFILE *f = sf_open(path.c_str(), SFM_WRITE, &info);
+    SNDFILE *f = sf_open(path.string().c_str(), SFM_WRITE, &info);  // UTF-8 on Windows too (windows.manifest)
     if (!f) throw std::runtime_error("cannot write " + path.string() + ": " + sf_strerror(nullptr));
     const sf_count_t frames = (sf_count_t)(interleaved.size() / 2);
     const sf_count_t written = sf_writef_float(f, interleaved.data(), frames);
@@ -255,7 +255,7 @@ std::vector<char> read_bytes(const std::string &path)
 }
 
 // The name a weightless model gives its weights file (see scripts/make-weightless-model.py).
-const char *WEIGHTS_NAME = "weights.safetensors";
+const ORTCHAR_T *WEIGHTS_NAME = ORT_TSTR("weights.safetensors");  // wide on Windows
 
 // A weightless model records the size and header of the weights file it was
 // made from (see scripts/make-weightless-model.py); a file for another model
