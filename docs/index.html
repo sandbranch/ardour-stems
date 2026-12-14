@@ -93,6 +93,8 @@
   .steps strong { display: block; margin-bottom: 0.25rem; }
   .steps span { color: var(--muted); font-size: 0.95rem; }
 
+  ol.plain { margin: 0 0 1rem; padding-left: 1.4rem; max-width: 42em; }
+  ol.plain li { margin-bottom: 0.3rem; }
   .facts { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
            margin: 1.5rem 0 0; }
   .fact { border-top: 2px solid var(--accent); padding-top: 0.7rem; }
@@ -178,7 +180,12 @@
 cd ardour-stems-v0.2.0-linux-x86_64
 ./install.sh</code></pre>
   <p>It installs to <code>~/.local</code> and puts the script in Ardour's script folder, with nothing system-wide and no sudo. It uses the libsndfile and libsamplerate most systems with Ardour already have, and tells you how to get them if not.</p>
-  <p><b>Windows:</b> unzip the download and double-click <code>install.cmd</code>. It installs to <code>%LOCALAPPDATA%\ardour-stems</code> without administrator rights. It needs Microsoft's Visual C++ Redistributable, which most PCs have, and tells you where to get it if not.</p>
+  <p><b>Windows:</b></p>
+  <ol class="plain">
+    <li>Download <code>ardour-stems-v0.2.0-windows-x64.zip</code>, right-click it and choose <b>Extract All</b>.</li>
+    <li>In the extracted folder, double-click <code>install.cmd</code>. If Windows asks whether to run a file from the internet, choose <b>Run</b>.</li>
+  </ol>
+  <p>It installs to <code>%LOCALAPPDATA%\ardour-stems</code> and puts the script in <code>%LOCALAPPDATA%\Ardour9\scripts</code>, without administrator rights. It needs Microsoft's Visual C++ Redistributable (x64), which most PCs have, and tells you where to get it if not.</p>
   <p>Both installers remove it again with <code>--uninstall</code> (<code>-Uninstall</code> on Windows). The macOS and Windows builds pass the same automatic separation test as Linux on GitHub's machines, but nobody has tried them in Ardour yet; reports are welcome.</p>
   <h3>Or build it yourself</h3>
   <p>It needs CMake 3.20 or newer, a C++20 compiler, and the development packages for libsndfile, libsamplerate and Eigen. On Ubuntu or Debian:</p>
