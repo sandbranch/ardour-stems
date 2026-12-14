@@ -15,9 +15,11 @@ Website: https://sandbranch.github.io/ardour-stems/
 **This is a working proof of concept.** It shows that stem separation can run inside
 Ardour today, with no Python and no change to Ardour, and that the model can be
 fetched on demand without anyone hosting it. It works on Linux, tested with
-Ardour 9.8 on Ubuntu 26.04. There are no packages: you build it from source.
-macOS and Windows are not built or tried yet, although the script only uses
-what Ardour's Lua offers on all three.
+Ardour 9.8 on Ubuntu 26.04. Ready-built downloads for Linux (x86_64 and arm64)
+and macOS (Apple Silicon) are on the
+[Releases](https://github.com/sandbranch/ardour-stems/releases) page. The macOS
+build passes the same automatic separation test as Linux but has not been tried
+in Ardour yet; Windows is not built yet.
 
 This PoC was written in collaboration with Claude Code, Anthropic's AI coding
 tool. Because of this, the code is not suitable for direct integration into
@@ -61,6 +63,21 @@ which is removed when it finishes or is cancelled.
 - `third_party/demucs.onnx`: upstream inference code, used unmodified.
 
 Linux is the only platform built and tested so far.
+
+## Install from a release
+
+Download the tarball for your system from
+[Releases](https://github.com/sandbranch/ardour-stems/releases), then:
+
+    tar xzf ardour-stems-v0.1.0-linux-x86_64.tar.gz
+    cd ardour-stems-v0.1.0-linux-x86_64
+    ./install.sh
+
+It installs to `~/.local` and puts the script in Ardour 9's script folder;
+nothing system-wide, no sudo. It needs libsndfile and libsamplerate, which
+most systems with Ardour already have; `install.sh` says how to get them if
+not. Then [add the action in Ardour](#adding-the-action-in-ardour). `./install.sh --uninstall` removes it
+again (and keeps the downloaded weights unless you delete them).
 
 ## Build
 
@@ -109,7 +126,7 @@ complete `build/models/htdemucs.ort` with the weights inside (needs
 `--six-source` for six stems). To install it as well, configure with
 `-DINSTALL_LOCAL_MODELS=ON`; the action then uses it and downloads nothing.
 
-## Install (per user, for now)
+## Install after building
 
     cmake --install build --prefix ~/.local
     install -Dm644 lua/ardour_stems.lua ~/.config/ardour9/scripts/ardour_stems.lua
@@ -117,7 +134,9 @@ complete `build/models/htdemucs.ort` with the weights inside (needs
 This copies the program, its private ONNX Runtime and the models under
 `~/.local`, so the build tree can be removed afterwards.
 
-Then, in Ardour: **Edit > Lua Scripts > Script Manager**, select an empty slot
+## Adding the action in Ardour
+
+After either kind of install, in Ardour: **Edit > Lua Scripts > Script Manager**, select an empty slot
 under Action Scripts, press **Add/Set** and choose **Separate Stems**. It then
 appears in **Edit > Lua Scripts**, and as a toolbar button if Ardour shows
 action buttons.

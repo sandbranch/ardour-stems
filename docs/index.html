@@ -166,13 +166,19 @@
     <div class="fact"><b>About 2 minutes</b><span>for a 3:50 song on a 12-core Ryzen 9 5900X</span></div>
     <div class="fact"><b>3 GB</b><span>of memory while it runs</span></div>
     <div class="fact"><b>Demucs v4</b><span>the hybrid transformer model, htdemucs</span></div>
-    <div class="fact"><b>Linux</b><span>tested with Ardour 9.8; macOS and Windows planned</span></div>
+    <div class="fact"><b>Linux</b><span>tested with Ardour 9.8; macOS built, untested; Windows planned</span></div>
   </div>
 </section>
 
 <section class="wrap" id="install">
   <h2>Install</h2>
-  <p>There are no packages yet, so you build it. It needs CMake 3.20 or newer, a C++20 compiler, and the development packages for libsndfile, libsamplerate and Eigen. On Ubuntu or Debian:</p>
+  <p>Download the tarball for your system from the <a href="https://github.com/sandbranch/ardour-stems/releases">Releases page</a>: Linux x86_64 or arm64, or macOS on Apple Silicon. Then:</p>
+<pre><code>tar xzf ardour-stems-v0.1.0-linux-x86_64.tar.gz
+cd ardour-stems-v0.1.0-linux-x86_64
+./install.sh</code></pre>
+  <p>It installs to <code>~/.local</code> and puts the script in Ardour's script folder, with nothing system-wide and no sudo. It uses the libsndfile and libsamplerate most systems with Ardour already have, and tells you how to get them if not. <code>./install.sh --uninstall</code> removes it again. The macOS build passes the same automatic separation test as Linux, but nobody has tried it in Ardour yet; reports are welcome.</p>
+  <h3>Or build it yourself</h3>
+  <p>It needs CMake 3.20 or newer, a C++20 compiler, and the development packages for libsndfile, libsamplerate and Eigen. On Ubuntu or Debian:</p>
 <pre><code>sudo apt install cmake g++ pkg-config libsndfile1-dev libsamplerate0-dev libeigen3-dev
 git clone --recurse-submodules https://github.com/sandbranch/ardour-stems
 cd ardour-stems
@@ -181,7 +187,8 @@ cmake --build build
 cmake --install build --prefix ~/.local
 install -Dm644 lua/ardour_stems.lua ~/.config/ardour9/scripts/ardour_stems.lua</code></pre>
   <p>CMake fetches Microsoft's ONNX Runtime (pinned by hash) and installs it privately next to the program, so the build folder can be deleted afterwards.</p>
-  <p>Then in Ardour, open <span class="menu">Edit &gt; Lua Scripts &gt; Script Manager</span>, pick an empty slot under Action Scripts, press <b>Add/Set</b> and choose <b>Separate Stems</b>. From then on it is in the <span class="menu">Edit &gt; Lua Scripts</span> menu.</p>
+  <h3>Then, in Ardour</h3>
+  <p>Open <span class="menu">Edit &gt; Lua Scripts &gt; Script Manager</span>, pick an empty slot under Action Scripts, press <b>Add/Set</b> and choose <b>Separate Stems</b>. From then on it is in the <span class="menu">Edit &gt; Lua Scripts</span> menu.</p>
   <p class="muted">Updating later? Remove Separate Stems in the Script Manager and add it again: Ardour keeps its own compiled copy of the script and does not reread the file.</p>
 </section>
 
