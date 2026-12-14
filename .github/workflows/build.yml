@@ -1,0 +1,118 @@
+name: build
+
+# Builds and tests on every push. On a tag such as v0.1.0 it also makes a draft
+# release with the tarballs, to be checked and published by hand.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 so the binaries also run on older distributions (glibc 2.35).
+          - { os: ubuntu-22.04,     name: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, name: linux-arm64 }
+          - { os: macos-14,         name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ pkg-config \
+            libsndfile1-dev libsamplerate0-dev libeigen3-dev
+
+      - name: Dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja pkg-config libsndfile libsamplerate eigen@3
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix eigen@3)" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          cmake --install build --prefix "$PWD/stage"
+          cp packaging/install.sh stage/
+          stage/bin/ardour-stems --help | head -1
+
+      # The weights are the Demucs author's file (see models/htdemucs.weights);
+      # cached so each run does not download them again.
+      - uses: actions/cache@v4
+        with:
+          path: weights
+          key: htdemucs-955717e8-d9fa14133cfc
+
+      - name: Separate a short test signal
+        run: |
+          mkdir -p weights test
+          stage/bin/ardour-stems --fetch --model stage/share/ardour-stems/htdemucs.onnx \
+            --weights weights/955717e8.safetensors
+          python3 - <<'EOF'
+          import math, random, struct
+          rate, n = 44100, 44100 * 8
+          random.seed(1)
+          frames = bytearray()
+          for i in range(n):
+              t = i / rate
+              tone = 0.3 * math.sin(2 * math.pi * 220 * t) * (1 if int(t * 2) % 2 else 0.2)
+              hit = 0.5 * random.uniform(-1, 1) * math.exp(-40 * (t % 0.5))
+              for s in (tone + hit, tone - hit):
+                  frames += struct.pack('<h', int(max(-1, min(1, s)) * 32767))
+          with open('test/mix.wav', 'wb') as f:
+              f.write(struct.pack('<4sI4s4sIHHIIHH4sI', b'RIFF', 36 + len(frames), b'WAVE', b'fmt ',
+                                  16, 1, 2, rate, rate * 4, 4, 16, b'data', len(frames)) + frames)
+          EOF
+          stage/bin/ardour-stems --model stage/share/ardour-stems/htdemucs.onnx \
+            --weights weights/955717e8.safetensors --out test/stems \
+            --progress test/progress --list test/list test/mix.wav
+          test "$(cat test/progress)" = done
+          test "$(wc -l < test/list)" -eq 4
+          for stem in drums bass other vocals; do test -s "test/stems/stems $stem.wav"; done
+
+      - name: Package
+        run: |
+          version=$(git describe --tags --always)
+          dir=ardour-stems-$version-${{ matrix.name }}
+          mv stage "$dir"
+          cp README.md "$dir/"
+          tar czf "$dir.tar.gz" "$dir"
+          echo "TARBALL=$dir.tar.gz" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ env.TARBALL }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz --draft \
+            --repo "$GITHUB_REPOSITORY" --title "ardour-stems $GITHUB_REF_NAME" \
+            --notes "Linux builds tested with Ardour 9.8. The macOS build compiles and passes the same separation test, but has not been tried in Ardour. See the README for installing and for the licence questions around the model weights."

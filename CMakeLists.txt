@@ -15,7 +15,7 @@ find_package(Threads REQUIRED)
 
 # ONNX Runtime, one of three ways:
 #  - default: Microsoft's prebuilt CPU release, downloaded and installed privately
-#    next to the program (x86_64 and aarch64 Linux);
+#    next to the program (x86_64 and aarch64 Linux, arm64 macOS);
 #  - ONNXRUNTIME_ROOT: another install of that layout (include/ and lib/);
 #  - USE_SYSTEM_ONNXRUNTIME: the distribution's package (Debian/Ubuntu:
 #    libonnxruntime-dev), found through its CMake config.
@@ -29,11 +29,17 @@ if(USE_SYSTEM_ONNXRUNTIME)
   set(ORT_TARGET onnxruntime::onnxruntime)
 else()
   if(NOT ONNXRUNTIME_ROOT)
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
-      set(ORT_ARCH x64)
+    if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+      set(ORT_ARCH osx-arm64)
+      set(ORT_SHA256 6ebb5062a934537c352937821f9fe9718e7de1a2db1122a93dd363ffd53a7012)
+    elseif(APPLE)
+      message(FATAL_ERROR "Microsoft publishes ONNX Runtime 1.30 for arm64 Macs only; "
+                          "set ONNXRUNTIME_ROOT to another install")
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+      set(ORT_ARCH linux-x64)
       set(ORT_SHA256 a5ed5a3cac51fbb2e90da632ae43d19212faaa20e76484e62bcb7c23ddb3b3fd)
     elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
-      set(ORT_ARCH aarch64)
+      set(ORT_ARCH linux-aarch64)
       set(ORT_SHA256 e16a27a8ed330bbc698df7330b0cf56e722f354e3bcc92118682c74ef3c3e3da)
     else()
       message(FATAL_ERROR "No ONNX Runtime download for ${CMAKE_SYSTEM_PROCESSOR}; "
@@ -41,7 +47,7 @@ else()
     endif()
     include(FetchContent)
     FetchContent_Declare(onnxruntime
-      URL https://github.com/microsoft/onnxruntime/releases/download/v1.30.0/onnxruntime-linux-${ORT_ARCH}-1.30.0.tgz
+      URL https://github.com/microsoft/onnxruntime/releases/download/v1.30.0/onnxruntime-${ORT_ARCH}-1.30.0.tgz
       URL_HASH SHA256=${ORT_SHA256}
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(onnxruntime)
@@ -50,7 +56,7 @@ else()
   set(ORT_HEADER_DIR ${ONNXRUNTIME_ROOT}/include)
   add_library(onnxruntime SHARED IMPORTED)
   set_target_properties(onnxruntime PROPERTIES
-    IMPORTED_LOCATION ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so
+    IMPORTED_LOCATION ${ONNXRUNTIME_ROOT}/lib/libonnxruntime${CMAKE_SHARED_LIBRARY_SUFFIX}
     INTERFACE_INCLUDE_DIRECTORIES ${ORT_HEADER_DIR})
   set(ORT_TARGET onnxruntime)
 endif()
@@ -76,15 +82,24 @@ target_link_libraries(ardour-stems PRIVATE demucsonnx PkgConfig::SNDFILE PkgConf
 target_compile_options(ardour-stems PRIVATE -Wall -Wextra)
 if(NOT USE_SYSTEM_ONNXRUNTIME)
   # Find the private libonnxruntime next to the binary (installed layout) or in the build tree.
+  if(APPLE)
+    set(ORIGIN_DIR "@loader_path")
+  else()
+    set(ORIGIN_DIR "$ORIGIN")
+  endif()
   set_target_properties(ardour-stems PROPERTIES
     BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib"
-    INSTALL_RPATH "$ORIGIN/../lib/ardour-stems")  # fixed dir: Debian's LIBDIR is lib/<triplet>
+    INSTALL_RPATH "${ORIGIN_DIR}/../lib/ardour-stems")  # fixed dir: Debian's LIBDIR is lib/<triplet>
 endif()
 
 include(GNUInstallDirs)
 install(TARGETS ardour-stems RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(NOT USE_SYSTEM_ONNXRUNTIME)
-  file(GLOB ORT_LIBS ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so.*)
+  if(APPLE)
+    file(GLOB ORT_LIBS ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.*.dylib)
+  else()
+    file(GLOB ORT_LIBS ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so.*)
+  endif()
   install(FILES ${ORT_LIBS} DESTINATION lib/ardour-stems)
   # Its MIT licence and the Apache-2.0 parts inside it require these notices
   # to travel with every copy of the library.
