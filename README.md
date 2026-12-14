@@ -15,11 +15,11 @@ Website: https://sandbranch.github.io/ardour-stems/
 **This is a working proof of concept.** It shows that stem separation can run inside
 Ardour today, with no Python and no change to Ardour, and that the model can be
 fetched on demand without anyone hosting it. It works on Linux, tested with
-Ardour 9.8 on Ubuntu 26.04. Ready-built downloads for Linux (x86_64 and arm64)
-and macOS (Apple Silicon) are on the
+Ardour 9.8 on Ubuntu 26.04. Ready-built downloads for Linux (x86_64 and arm64),
+macOS (Apple Silicon) and Windows (x64) are on the
 [Releases](https://github.com/sandbranch/ardour-stems/releases) page. The macOS
-build passes the same automatic separation test as Linux but has not been tried
-in Ardour yet; Windows is not built yet.
+and Windows builds pass the same automatic separation test as Linux on
+GitHub's machines, but have not been tried in Ardour yet; reports are welcome.
 
 This PoC was written in collaboration with Claude Code, Anthropic's AI coding
 tool. Because of this, the code is not suitable for direct integration into
@@ -62,22 +62,37 @@ which is removed when it finishes or is cancelled.
 - `src/fetch.cpp`, `src/sha256.cpp`: downloading and checking the weights.
 - `third_party/demucs.onnx`: upstream inference code, used unmodified.
 
-Linux is the only platform built and tested so far.
+On Windows, Ardour's `os.forkexec` would show a console window for a
+console program and gives it a stderr pipe that nothing reads, so the script
+starts `ardour-stemsw.exe`, a build without a console that sends stderr to
+`NUL`. Ardour passes arguments through the narrow `CreateProcess`, so session
+paths with non-ASCII characters may not reach the program intact on Windows;
+that is untested.
 
 ## Install from a release
 
-Download the tarball for your system from
-[Releases](https://github.com/sandbranch/ardour-stems/releases), then:
+Download the file for your system from
+[Releases](https://github.com/sandbranch/ardour-stems/releases).
 
-    tar xzf ardour-stems-v0.1.0-linux-x86_64.tar.gz
-    cd ardour-stems-v0.1.0-linux-x86_64
+**Linux and macOS:**
+
+    tar xzf ardour-stems-v0.2.0-linux-x86_64.tar.gz
+    cd ardour-stems-v0.2.0-linux-x86_64
     ./install.sh
 
-It installs to `~/.local` and puts the script in Ardour 9's script folder;
+It installs to `~/.local` and puts the script in Ardour 9's script folder:
 nothing system-wide, no sudo. It needs libsndfile and libsamplerate, which
-most systems with Ardour already have; `install.sh` says how to get them if
-not. Then [add the action in Ardour](#adding-the-action-in-ardour). `./install.sh --uninstall` removes it
-again (and keeps the downloaded weights unless you delete them).
+most systems with Ardour already have, and says how to get them if not.
+`./install.sh --uninstall` removes it again.
+
+**Windows:** unzip `ardour-stems-v0.2.0-windows-x64.zip` and double-click
+`install.cmd`. It installs to `%LOCALAPPDATA%\ardour-stems` and puts the
+script in `%LOCALAPPDATA%\Ardour9\scripts`, without administrator rights. It
+needs Microsoft's Visual C++ Redistributable (x64), which most PCs have, and
+says where to get it if not. `install.cmd -Uninstall` removes it again.
+
+Uninstalling keeps the downloaded weights; delete them by hand if you want.
+Then [add the action in Ardour](#adding-the-action-in-ardour).
 
 ## Build
 

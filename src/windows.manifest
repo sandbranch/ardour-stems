@@ -2,7 +2,7 @@
 <!-- Makes UTF-8 the program's code page (Windows 10 1903 and later), so the
      narrow file names it handles, from its arguments on, are read as UTF-8. -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity type="win32" name="ardour-stems" version="0.1.0.0"/>
+  <assemblyIdentity type="win32" name="ardour-stems" version="0.2.0.0"/>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
