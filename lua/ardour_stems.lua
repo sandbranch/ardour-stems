@@ -72,29 +72,43 @@ function factory () return function ()
 		return state == "done" or state == "cancelled" or (state ~= nil and string.sub (state, 1, 6) == "error:")
 	end
 
-	-- Follows a program started with forkexec until it finishes. Returns
-	-- "done", "cancelled" or "error: ...". Its progress (0..1) is mapped
-	-- through scale () for the progress window.
+	-- Asks the program to stop and waits up to 10 s for it to say so. The
+	-- cancel file goes into the work folder, which the program creates as it
+	-- starts, so the touch is repeated until it lands. Returns true once the
+	-- program has finished, so its work folder may be removed.
+	local function stop (progress, cancel)
+		for _ = 1, 50 do
+			if finished (read_file (progress)) then return true end
+			if not exists (cancel) then touch (cancel) end
+			ARDOUR.LuaAPI.usleep (200000)
+		end
+		return finished (read_file (progress))
+	end
+
+	-- Follows a program started with forkexec until it finishes. Returns its
+	-- final state ("done", "cancelled" or "error: ...") and whether it has
+	-- really stopped. Its progress (0..1) is mapped through scale () for the
+	-- progress window. (os.forkexec's return value cannot be trusted: before
+	-- Ardour 9.4 it was false even when the program started.)
 	local function follow (pdialog, progress, cancel, label, scale)
 		local last, quiet = nil, 0
 		while true do
 			local state = read_file (progress)
-			if finished (state) then return state end
+			if finished (state) then return state, true end
 			if state ~= last then last, quiet = state, 0 else quiet = quiet + 1 end
-			-- 150 polls of 0.2 s: 30 s without a beat
-			if quiet > 150 then
-				return "error: the program stopped answering (it may have crashed or run out of memory)"
+			-- 30 s without a beat (150 polls of 0.2 s), or 10 s without a first
+			-- one: the program writes that as it starts. If it is in fact still
+			-- running (a full disk stops the beat), stop it before giving up.
+			if quiet > 150 or (last == nil and quiet > 50) then
+				local stopped = stop (progress, cancel)
+				if last == nil then
+					return "error: the ardour-stems program did not start", stopped
+				end
+				return "error: the program stopped answering (it may have crashed or run out of memory)", stopped
 			end
 			local frac = tonumber (string.match (state or "", "^(%S+)")) or 0
 			if pdialog:progress (scale (frac), label) or pdialog:canceled () then
-				touch (cancel)
-				-- The program stops within a second; wait for it, so nothing
-				-- writes into the work folder after it is removed.
-				for _ = 1, 50 do
-					if finished (read_file (progress)) then break end
-					ARDOUR.LuaAPI.usleep (200000)
-				end
-				return "cancelled"
+				return "cancelled", stop (progress, cancel)
 			end
 			ARDOUR.LuaAPI.usleep (200000)
 		end
@@ -159,9 +173,17 @@ function factory () return function ()
 	-- Work inside the session folder: it is ours, writable, and on the disk the
 	-- audio lives on. The program makes the folder; import copies the stems
 	-- into the session, so it is removed again at the end.
-	local work = string.gsub (Session:path (), "/+$", "") .. "/stems-work-" .. os.time ()
-	local function cleanup ()
-		os.forkexec (binary, "--remove-work", work)
+	-- A new name each time: an earlier run's folder may still be on its way out.
+	local base = string.gsub (Session:path (), "/+$", "") .. "/stems-work-" .. os.time ()
+	local work = base
+	local n = 1
+	while exists (work) do
+		n = n + 1
+		work = base .. "-" .. n
+	end
+	-- Only once the program has stopped: a live one would make the folder again.
+	local function cleanup (stopped)
+		if stopped ~= false then os.forkexec (binary, "--remove-work", work) end
 	end
 
 	local pdialog = nil
@@ -180,20 +202,16 @@ function factory () return function ()
 		local target = user_dir .. "/" .. source.file
 		local progress, cancel = work .. "/download.progress", work .. "/cancel"
 		pdialog = LuaDialog.ProgressWindow ("Separate Stems", true)
-		if not os.forkexec (binary, "--fetch", "--model", model, "--weights", target,
-				"--progress", progress, "--cancel", cancel) then
-			pdialog:done ()
-			fail ("Cannot start " .. binary .. ".")
-			return
-		end
-		local state = follow (pdialog, progress, cancel,
+		os.forkexec (binary, "--fetch", "--model", model, "--weights", target,
+			"--progress", progress, "--cancel", cancel)
+		local state, stopped = follow (pdialog, progress, cancel,
 			"Downloading the Demucs weights (" .. mb .. " MB)", function (f) return f end)
 		if state ~= "done" then
 			pdialog:done ()
 			if state ~= "cancelled" then
 				fail ("Downloading the weights from " .. where .. " failed:\n" .. string.gsub (state, "^error: ", ""))
 			end
-			cleanup ()
+			cleanup (stopped)
 			return
 		end
 		weights = target
@@ -228,19 +246,14 @@ function factory () return function ()
 			table.insert (args, r:source (c):to_filesource ():path ())
 		end
 
-		if not os.forkexec (table.unpack (args)) then
-			pdialog:done ()
-			fail ("Cannot start " .. binary .. ".")
-			cleanup ()
-			return
-		end
+		os.forkexec (table.unpack (args))
 		local label = string.format ("Separating '%s' (%d of %d)", r:name (), i, #regions)
-		local state = follow (pdialog, progress, cancel, label,
+		local state, stopped = follow (pdialog, progress, cancel, label,
 			function (f) return (f + i - 1) / #regions end)
 
 		if state == "cancelled" then
 			pdialog:done ()
-			cleanup ()
+			cleanup (stopped)
 			return
 		end
 
@@ -255,7 +268,7 @@ function factory () return function ()
 			local why = "the program wrote no stems"
 			if state ~= "done" then why = string.gsub (state, "^error: ", "") end
 			fail ("Separating '" .. r:name () .. "' failed:\n" .. why)
-			cleanup ()
+			cleanup (stopped)
 			return
 		end
 

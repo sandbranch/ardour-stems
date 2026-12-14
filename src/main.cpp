@@ -407,6 +407,13 @@ int main(int argc, char **argv)
         o = parse(argc, argv);
     } catch (const std::exception &e) {
         std::cerr << "ardour-stems: " << e.what() << '\n';
+        // The caller may be watching the progress file (with stderr closed).
+        for (int i = 1; i + 1 < argc; ++i)
+            if (std::string(argv[i]) == "--progress") {
+                std::error_code ec;
+                fs::create_directories(fs::path(argv[i + 1]).parent_path(), ec);
+                write_atomically(argv[i + 1], std::string("error: ") + e.what());
+            }
         return 1;
     }
     if (o.mode == Mode::RemoveWork) return remove_work(o.work_dir);
