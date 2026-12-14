@@ -182,7 +182,7 @@ Demucs README's table, and audibly so in our test); re-uploads of htdemucs that
 are tagged MIT are made from the same weights, so the tag cannot grant more
 than their author did. Training our own htdemucs on MUSDB18-HQ and other
 openly licensed data is possible but takes weeks of GPU time, and has not been
-done.
+done yet.
 
 ## Notes for Ardour developers
 
