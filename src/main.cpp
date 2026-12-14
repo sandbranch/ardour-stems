@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -394,6 +395,11 @@ void ensure_standard_streams()
             const int n = open("/dev/null", O_RDWR);
             if (n >= 0 && n != fd) { dup2(n, fd); close(n); }
         }
+#elif defined(ARDOUR_STEMS_WINDOWLESS)
+    // ardour-stemsw.exe, the build Ardour starts on Windows: Ardour gives it a
+    // stderr pipe that nothing reads, so enough log lines would block it.
+    // Everything that matters goes to the progress file.
+    std::freopen("NUL", "w", stderr);
 #endif
 }
 

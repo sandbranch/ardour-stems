@@ -1,2 +1,4 @@
 *.onnx binary
 *.safetensors binary
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

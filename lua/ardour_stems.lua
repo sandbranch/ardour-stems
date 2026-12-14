@@ -114,24 +114,40 @@ function factory () return function ()
 		end
 	end
 
-	local home = os.getenv ("HOME") or ""
-	local data_home = os.getenv ("XDG_DATA_HOME") or ""
-	if data_home == "" then data_home = home .. "/.local/share" end
-	local user_dir = data_home .. "/ardour-stems"
-	local share_dirs = { user_dir, "/usr/local/share/ardour-stems", "/usr/share/ardour-stems" }
+	-- Where install.sh (Linux, macOS) or install.ps1 (Windows) puts things.
+	local windows = os.getenv ("OS") == "Windows_NT"
+	local sep = windows and "\\" or "/"
+	local user_dir, share_dirs, binary
+	if windows then
+		local root = (os.getenv ("LOCALAPPDATA") or "") .. "\\ardour-stems"
+		user_dir = root .. "\\share\\ardour-stems"
+		share_dirs = { user_dir }
+		-- The build without a console window: Ardour would show one for the other.
+		binary = first_existing ({ root .. "\\bin\\ardour-stemsw.exe" })
+	else
+		local home = os.getenv ("HOME") or ""
+		local data_home = os.getenv ("XDG_DATA_HOME") or ""
+		if data_home == "" then data_home = home .. "/.local/share" end
+		user_dir = data_home .. "/ardour-stems"
+		share_dirs = { user_dir, "/usr/local/share/ardour-stems", "/usr/share/ardour-stems" }
+		binary = first_existing ({
+			home .. "/.local/bin/ardour-stems",
+			"/usr/local/bin/ardour-stems",
+			"/usr/bin/ardour-stems",
+		})
+	end
 	local function find_data (name)
 		local list = {}
-		for _, d in ipairs (share_dirs) do table.insert (list, d .. "/" .. name) end
+		for _, d in ipairs (share_dirs) do table.insert (list, d .. sep .. name) end
 		return first_existing (list)
 	end
 
-	local binary = first_existing ({
-		home .. "/.local/bin/ardour-stems",
-		"/usr/local/bin/ardour-stems",
-		"/usr/bin/ardour-stems",
-	})
 	if not binary then
-		fail ("Cannot find the ardour-stems program. Install it to ~/.local/bin or /usr/bin.")
+		if windows then
+			fail ("Cannot find the ardour-stems program. Run install.ps1 from the Windows download first.")
+		else
+			fail ("Cannot find the ardour-stems program. Install it to ~/.local/bin or /usr/bin.")
+		end
 		return
 	end
 
@@ -154,7 +170,7 @@ function factory () return function ()
 			return
 		end
 		for _, d in ipairs (share_dirs) do
-			local p = d .. "/" .. source.file
+			local p = d .. sep .. source.file
 			if exists (p) and file_size (p) == tonumber (source.size) then weights = p break end
 		end
 	end
@@ -174,7 +190,7 @@ function factory () return function ()
 	-- audio lives on. The program makes the folder; import copies the stems
 	-- into the session, so it is removed again at the end.
 	-- A new name each time: an earlier run's folder may still be on its way out.
-	local base = string.gsub (Session:path (), "/+$", "") .. "/stems-work-" .. os.time ()
+	local base = string.gsub (Session:path (), "[/\\]+$", "") .. sep .. "stems-work-" .. os.time ()
 	local work = base
 	local n = 1
 	while exists (work) do
@@ -200,8 +216,8 @@ function factory () return function ()
 			.. "Download them now?",
 			LuaDialog.MessageType.Question, LuaDialog.ButtonType.Yes_No):run ()
 		if ok ~= LuaDialog.Response.Yes then return end
-		local target = user_dir .. "/" .. source.file
-		local progress, cancel = work .. "/download.progress", work .. "/cancel"
+		local target = user_dir .. sep .. source.file
+		local progress, cancel = work .. sep .. "download.progress", work .. sep .. "cancel"
 		pdialog = LuaDialog.ProgressWindow ("Separate Stems", true)
 		os.forkexec (binary, "--fetch", "--model", model, "--weights", target,
 			"--progress", progress, "--cancel", cancel)
@@ -223,13 +239,15 @@ function factory () return function ()
 
 	for i, r in ipairs (regions) do
 		local ar = r:to_audioregion ()
-		local dir = work .. "/" .. i
-		local progress, list, cancel = dir .. ".progress", dir .. ".list", work .. "/cancel"
+		local dir = work .. sep .. i
+		local progress, list, cancel = dir .. ".progress", dir .. ".list", work .. sep .. "cancel"
 		local args = {
 			binary,
 			"--model", model,
 			"--out", dir,
-			"--name", (string.gsub (r:name (), "[/\\]", "_")),
+			-- Characters a file name cannot hold on some system; Ardour's Windows
+			-- forkexec also passes a " in an argument through unescaped.
+			"--name", (string.gsub (r:name (), '[/\\:*?"<>|]', "_")),
 			"--start", tostring (r:start ():samples ()),
 			"--length", tostring (r:length ():samples ()),
 			"--session-rate", tostring (rate),
@@ -260,7 +278,7 @@ function factory () return function ()
 
 		-- The program lists one stem path per line, written before "done".
 		local files = C.StringVector ()
-		for line in string.gmatch (read_file (list) or "", "[^\n]+") do
+		for line in string.gmatch (read_file (list) or "", "[^\r\n]+") do
 			if exists (line) then files:push_back (line) end
 		end
 

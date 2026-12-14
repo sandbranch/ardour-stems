@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash   # Git Bash on Windows
+
 jobs:
   build:
     strategy:
@@ -23,6 +27,7 @@ jobs:
           - { os: ubuntu-22.04,     name: linux-x86_64 }
           - { os: ubuntu-22.04-arm, name: linux-arm64 }
           - { os: macos-15,         name: macos-arm64 }
+          - { os: windows-2022,     name: windows-x64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +47,34 @@ jobs:
           brew install ninja pkg-config libsndfile libsamplerate eigen@3
           echo "CMAKE_PREFIX_PATH=$(brew --prefix eigen@3)" >> "$GITHUB_ENV"
 
+      # libsndfile and libsamplerate linked in statically, so the download
+      # needs only Windows' own DLLs, ONNX Runtime and the VC++ runtime.
+      - name: Dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p "$RUNNER_TEMP/vcpkg-cache"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$RUNNER_TEMP/vcpkg-cache" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v4
+        if: runner.os == 'Windows'
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-x64-windows-static-md-libsndfile-libsamplerate-v1
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          "$VCPKG_INSTALLATION_ROOT/vcpkg" install libsndfile libsamplerate --triplet x64-windows-static-md
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+          cmake --build build --config Release
+          cmake --install build --config Release --prefix "$PWD/stage"
+          cp packaging/install.ps1 packaging/install.cmd stage/
+          stage/bin/ardour-stems --help | head -1
+
       - name: Build
+        if: runner.os != 'Windows'
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build
@@ -62,7 +94,8 @@ jobs:
           mkdir -p weights test
           stage/bin/ardour-stems --fetch --model stage/share/ardour-stems/htdemucs.onnx \
             --weights weights/955717e8.safetensors
-          python3 - <<'EOF'
+          py=$(command -v python3 || command -v python)
+          "$py" - <<'EOF'
           import math, random, struct
           rate, n = 44100, 44100 * 8
           random.seed(1)
@@ -80,9 +113,21 @@ jobs:
           stage/bin/ardour-stems --model stage/share/ardour-stems/htdemucs.onnx \
             --weights weights/955717e8.safetensors --out test/stems \
             --progress test/progress --list test/list test/mix.wav
-          test "$(cat test/progress)" = done
+          test "$(tr -d '\r' < test/progress)" = done
           test "$(wc -l < test/list)" -eq 4
           for stem in drums bass other vocals; do test -s "test/stems/stems $stem.wav"; done
+
+      # The build Ardour starts on Windows, the same way: no console, so check
+      # it through its progress file only.
+      - name: Separate with the windowless build (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          stage/bin/ardour-stemsw --model stage/share/ardour-stems/htdemucs.onnx \
+            --weights weights/955717e8.safetensors --out test/stems-w --name "03 - A song with spaces" \
+            --progress test/progress-w --list test/list-w test/mix.wav || true
+          cat test/progress-w
+          test "$(tr -d '\r' < test/progress-w)" = done
+          test "$(wc -l < test/list-w)" -eq 4
 
       - name: Package
         run: |
@@ -90,8 +135,13 @@ jobs:
           dir=ardour-stems-$version-${{ matrix.name }}
           mv stage "$dir"
           cp README.md "$dir/"
-          tar czf "$dir.tar.gz" "$dir"
-          echo "TARBALL=$dir.tar.gz" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip "$dir.zip" "$dir" > /dev/null
+            echo "TARBALL=$dir.zip" >> "$GITHUB_ENV"
+          else
+            tar czf "$dir.tar.gz" "$dir"
+            echo "TARBALL=$dir.tar.gz" >> "$GITHUB_ENV"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -113,6 +163,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz --draft \
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip --draft \
             --repo "$GITHUB_REPOSITORY" --title "ardour-stems $GITHUB_REF_NAME" \
-            --notes "Linux builds tested with Ardour 9.8. The macOS build compiles and passes the same separation test, but has not been tried in Ardour. See the README for installing and for the licence questions around the model weights."
+            --notes "Linux builds tested with Ardour 9.8. The macOS and Windows builds pass the same separation test on GitHub's machines, but have not been tried in Ardour yet. See the README for installing and for the licence questions around the model weights."

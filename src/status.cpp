@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -20,8 +21,15 @@ void write_atomically(const std::string &path, const std::string &text)
         f << text << '\n';
         if (!f) return;  // best effort: the next beat tries again
     }
+    // On Windows the rename fails while the reader has the file open, which it
+    // does for a moment five times a second. A missed beat is harmless, a
+    // missed "done" is not, so try for up to a second.
     std::error_code ec;
-    fs::rename(tmp, path, ec);  // can fail on Windows while a reader has it open; retried next beat
+    for (int i = 0; i < 50; ++i) {
+        fs::rename(tmp, path, ec);
+        if (!ec) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
 }
 
 Status::Status(std::string progress_file, std::string cancel_file)

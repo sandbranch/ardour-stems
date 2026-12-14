@@ -12,7 +12,11 @@
 #include <thread>
 #include <vector>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
@@ -64,7 +68,63 @@ std::string read_text(const fs::path &p)
     return s;
 }
 
-#ifndef _WIN32
+#ifdef _WIN32
+std::wstring widen(const std::string &s)
+{
+    // The program runs with UTF-8 as its code page (src/windows.manifest).
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+    return w;
+}
+
+// One argument for a Windows command line: quoted, with the backslashes
+// before a quote doubled, as CommandLineToArgvW reads it back.
+std::wstring quote(const std::wstring &a)
+{
+    std::wstring q = L"\"";
+    size_t slashes = 0;
+    for (wchar_t c : a) {
+        if (c == L'\\') { ++slashes; continue; }
+        q.append(c == L'"' ? 2 * slashes + 1 : slashes, L'\\');
+        slashes = 0;
+        q += c;
+    }
+    q.append(2 * slashes, L'\\');
+    return q + L"\"";
+}
+
+// Starts Windows' own curl.exe (part of Windows 10 1803 and later) with no
+// console window, stdout to NUL and stderr to log.
+HANDLE start_curl(const std::vector<std::string> &args, const fs::path &log)
+{
+    wchar_t sysdir[MAX_PATH];
+    const UINT len = GetSystemDirectoryW(sysdir, MAX_PATH);
+    const std::wstring exe = std::wstring(sysdir, len) + L"\\curl.exe";
+    if (!fs::exists(exe)) return nullptr;
+    std::wstring cmd = quote(exe);
+    for (const auto &a : args) cmd += L" " + quote(widen(a));
+
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE out = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+    HANDLE err = CreateFileW(log.wstring().c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, 0, nullptr);
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = INVALID_HANDLE_VALUE;
+    si.hStdOutput = out;
+    si.hStdError = err;
+    PROCESS_INFORMATION pi{};
+    const BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                                   nullptr, nullptr, &si, &pi);
+    const DWORD why = GetLastError();
+    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    if (err != INVALID_HANDLE_VALUE) CloseHandle(err);
+    if (!ok) throw std::runtime_error("cannot start curl.exe (error " + std::to_string(why) + ")");
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
+}
+#else
 // Starts args[0] (looked up in PATH) with stderr to log; -1 if it is not installed.
 pid_t start(const std::vector<std::string> &args, const fs::path &log)
 {
@@ -94,8 +154,25 @@ void fetch_weights(const WeightsInfo &w, const std::string &dest_path, Status &s
     const fs::path part = dest.string() + ".part", log = dest.string() + ".log";
 
 #ifdef _WIN32
-    (void)part; (void)log;
-    throw std::runtime_error("downloading is not built for Windows yet");
+    HANDLE proc = start_curl({"-fsSL", "--retry", "3", "-o", part.string(), w.url}, log);
+    if (!proc) throw std::runtime_error("downloading needs curl.exe, which comes with Windows 10 (1803) and later");
+    status.on_cancel([proc, part, log] {
+        TerminateProcess(proc, 1);
+        WaitForSingleObject(proc, 5000);
+        std::error_code ec;
+        fs::remove(part, ec);
+        fs::remove(log, ec);
+    });
+    while (WaitForSingleObject(proc, 200) == WAIT_TIMEOUT) {
+        std::error_code ec;
+        const auto got = fs::file_size(part, ec);
+        if (!ec) status.set(0.98 * (double)got / (double)w.size);
+    }
+    status.on_cancel(nullptr);
+    DWORD code = 1;
+    GetExitCodeProcess(proc, &code);
+    CloseHandle(proc);
+    const bool failed = code != 0;
 #else
     pid_t pid = start({"curl", "-fsSL", "--retry", "3", "-o", part.string(), w.url}, log);
     if (pid < 0) pid = start({"wget", "-q", "-O", part.string(), w.url}, log);
@@ -119,8 +196,10 @@ void fetch_weights(const WeightsInfo &w, const std::string &dest_path, Status &s
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
     status.on_cancel(nullptr);
+    const bool failed = !WIFEXITED(st) || WEXITSTATUS(st) != 0;
+#endif
     std::error_code ec;
-    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+    if (failed) {
         std::string why = read_text(log);
         fs::remove(part, ec);
         fs::remove(log, ec);
@@ -132,5 +211,4 @@ void fetch_weights(const WeightsInfo &w, const std::string &dest_path, Status &s
         throw std::runtime_error("the download from " + w.url + " is not the expected file (size or SHA-256 differs)");
     }
     fs::rename(part, dest);
-#endif
 }

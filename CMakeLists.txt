@@ -7,15 +7,36 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(SNDFILE REQUIRED IMPORTED_TARGET sndfile)
-pkg_check_modules(SAMPLERATE REQUIRED IMPORTED_TARGET samplerate)
-find_package(Eigen3 3.4 REQUIRED NO_MODULE)
+include(FetchContent)
+if(WIN32)
+  # From vcpkg (see .github/workflows/build.yml), which ships Eigen 5, so take
+  # Eigen 3.4.0 itself: it is headers only.
+  find_package(SndFile CONFIG REQUIRED)
+  find_package(SampleRate CONFIG REQUIRED)
+  set(SNDFILE_TARGET SndFile::sndfile)
+  set(SAMPLERATE_TARGET SampleRate::samplerate)
+  FetchContent_Declare(eigen
+    URL https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz
+    URL_HASH SHA256=8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72
+    SOURCE_SUBDIR do-not-build   # download only
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_MakeAvailable(eigen)
+  add_library(eigen_headers INTERFACE)
+  target_include_directories(eigen_headers INTERFACE ${eigen_SOURCE_DIR})
+  add_library(Eigen3::Eigen ALIAS eigen_headers)
+else()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SNDFILE REQUIRED IMPORTED_TARGET sndfile)
+  pkg_check_modules(SAMPLERATE REQUIRED IMPORTED_TARGET samplerate)
+  set(SNDFILE_TARGET PkgConfig::SNDFILE)
+  set(SAMPLERATE_TARGET PkgConfig::SAMPLERATE)
+  find_package(Eigen3 3.4 REQUIRED NO_MODULE)
+endif()
 find_package(Threads REQUIRED)
 
 # ONNX Runtime, one of three ways:
 #  - default: Microsoft's prebuilt CPU release, downloaded and installed privately
-#    next to the program (x86_64 and aarch64 Linux, arm64 macOS);
+#    next to the program (x86_64 and aarch64 Linux, arm64 macOS, x64 Windows);
 #  - ONNXRUNTIME_ROOT: another install of that layout (include/ and lib/);
 #  - USE_SYSTEM_ONNXRUNTIME: the distribution's package (Debian/Ubuntu:
 #    libonnxruntime-dev), found through its CMake config.
@@ -29,7 +50,12 @@ if(USE_SYSTEM_ONNXRUNTIME)
   set(ORT_TARGET onnxruntime::onnxruntime)
 else()
   if(NOT ONNXRUNTIME_ROOT)
-    if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    set(ORT_EXT tgz)
+    if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$")
+      set(ORT_ARCH win-x64)
+      set(ORT_EXT zip)
+      set(ORT_SHA256 c6ba983baf5681af108599675d2a89c2d145512d02de28aed0bff177cd0ba949)
+    elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
       set(ORT_ARCH osx-arm64)
       set(ORT_SHA256 6ebb5062a934537c352937821f9fe9718e7de1a2db1122a93dd363ffd53a7012)
     elseif(APPLE)
@@ -45,9 +71,8 @@ else()
       message(FATAL_ERROR "No ONNX Runtime download for ${CMAKE_SYSTEM_PROCESSOR}; "
                           "set ONNXRUNTIME_ROOT or USE_SYSTEM_ONNXRUNTIME")
     endif()
-    include(FetchContent)
     FetchContent_Declare(onnxruntime
-      URL https://github.com/microsoft/onnxruntime/releases/download/v1.30.0/onnxruntime-${ORT_ARCH}-1.30.0.tgz
+      URL https://github.com/microsoft/onnxruntime/releases/download/v1.30.0/onnxruntime-${ORT_ARCH}-1.30.0.${ORT_EXT}
       URL_HASH SHA256=${ORT_SHA256}
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(onnxruntime)
@@ -55,9 +80,16 @@ else()
   endif()
   set(ORT_HEADER_DIR ${ONNXRUNTIME_ROOT}/include)
   add_library(onnxruntime SHARED IMPORTED)
-  set_target_properties(onnxruntime PROPERTIES
-    IMPORTED_LOCATION ${ONNXRUNTIME_ROOT}/lib/libonnxruntime${CMAKE_SHARED_LIBRARY_SUFFIX}
-    INTERFACE_INCLUDE_DIRECTORIES ${ORT_HEADER_DIR})
+  if(WIN32)
+    set_target_properties(onnxruntime PROPERTIES
+      IMPORTED_LOCATION ${ONNXRUNTIME_ROOT}/lib/onnxruntime.dll
+      IMPORTED_IMPLIB ${ONNXRUNTIME_ROOT}/lib/onnxruntime.lib
+      INTERFACE_INCLUDE_DIRECTORIES ${ORT_HEADER_DIR})
+  else()
+    set_target_properties(onnxruntime PROPERTIES
+      IMPORTED_LOCATION ${ONNXRUNTIME_ROOT}/lib/libonnxruntime${CMAKE_SHARED_LIBRARY_SUFFIX}
+      INTERFACE_INCLUDE_DIRECTORIES ${ORT_HEADER_DIR})
+  endif()
   set(ORT_TARGET onnxruntime)
 endif()
 
@@ -65,8 +97,13 @@ endif()
 # layout. Installed packages ship those headers flat, so map one onto the other.
 set(ORT_SHIM ${CMAKE_BINARY_DIR}/ort-shim)
 file(MAKE_DIRECTORY ${ORT_SHIM}/onnxruntime/core)
-file(REMOVE ${ORT_SHIM}/onnxruntime/core/session)
-file(CREATE_LINK ${ORT_HEADER_DIR} ${ORT_SHIM}/onnxruntime/core/session SYMBOLIC)
+if(WIN32)
+  # Symbolic links need extra rights on Windows; copy the headers instead.
+  file(COPY ${ORT_HEADER_DIR}/ DESTINATION ${ORT_SHIM}/onnxruntime/core/session)
+else()
+  file(REMOVE ${ORT_SHIM}/onnxruntime/core/session)
+  file(CREATE_LINK ${ORT_HEADER_DIR} ${ORT_SHIM}/onnxruntime/core/session SYMBOLIC)
+endif()
 
 # demucs.onnx inference library (upstream sources, unmodified).
 set(DEMUCS_ONNX ${CMAKE_SOURCE_DIR}/third_party/demucs.onnx)
@@ -75,12 +112,37 @@ add_library(demucsonnx STATIC ${DEMUCS_ONNX_SOURCES})
 target_include_directories(demucsonnx PUBLIC ${DEMUCS_ONNX}/src)
 target_include_directories(demucsonnx PUBLIC ${ORT_SHIM})
 target_link_libraries(demucsonnx PUBLIC ${ORT_TARGET} Eigen3::Eigen)
-target_compile_options(demucsonnx PRIVATE -w)   # upstream code; its warnings are not ours to fix here
+if(MSVC)
+  target_compile_options(demucsonnx PRIVATE /w /utf-8)   # upstream code; its warnings are not ours to fix here
+  target_compile_definitions(demucsonnx PUBLIC _USE_MATH_DEFINES NOMINMAX)
+else()
+  target_compile_options(demucsonnx PRIVATE -w)
+endif()
 
-add_executable(ardour-stems src/main.cpp src/status.cpp src/fetch.cpp src/sha256.cpp)
-target_link_libraries(ardour-stems PRIVATE demucsonnx PkgConfig::SNDFILE PkgConfig::SAMPLERATE Threads::Threads)
-target_compile_options(ardour-stems PRIVATE -Wall -Wextra)
-if(NOT USE_SYSTEM_ONNXRUNTIME)
+set(STEMS_SOURCES src/main.cpp src/status.cpp src/fetch.cpp src/sha256.cpp)
+if(WIN32)
+  list(APPEND STEMS_SOURCES src/windows.manifest)   # UTF-8 code page
+endif()
+add_executable(ardour-stems ${STEMS_SOURCES})
+set(STEMS_TARGETS ardour-stems)
+if(WIN32)
+  # Ardour starts programs with a console window on Windows; this build has
+  # none and is the one the Ardour script uses. ardour-stems.exe stays the
+  # command-line program.
+  add_executable(ardour-stemsw WIN32 ${STEMS_SOURCES})
+  target_compile_definitions(ardour-stemsw PRIVATE ARDOUR_STEMS_WINDOWLESS)
+  target_link_options(ardour-stemsw PRIVATE /ENTRY:mainCRTStartup)
+  list(APPEND STEMS_TARGETS ardour-stemsw)
+endif()
+foreach(t ${STEMS_TARGETS})
+  target_link_libraries(${t} PRIVATE demucsonnx ${SNDFILE_TARGET} ${SAMPLERATE_TARGET} Threads::Threads)
+  if(MSVC)
+    target_compile_options(${t} PRIVATE /W3 /utf-8)
+  else()
+    target_compile_options(${t} PRIVATE -Wall -Wextra)
+  endif()
+endforeach()
+if(NOT USE_SYSTEM_ONNXRUNTIME AND NOT WIN32)
   # Find the private libonnxruntime next to the binary (installed layout) or in the build tree.
   if(APPLE)
     set(ORIGIN_DIR "@loader_path")
@@ -93,8 +155,14 @@ if(NOT USE_SYSTEM_ONNXRUNTIME)
 endif()
 
 include(GNUInstallDirs)
-install(TARGETS ardour-stems RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-if(NOT USE_SYSTEM_ONNXRUNTIME)
+install(TARGETS ${STEMS_TARGETS} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(WIN32 AND NOT USE_SYSTEM_ONNXRUNTIME)
+  # Windows finds DLLs next to the program.
+  file(GLOB ORT_DLLS ${ONNXRUNTIME_ROOT}/lib/*.dll)
+  install(FILES ${ORT_DLLS} DESTINATION ${CMAKE_INSTALL_BINDIR})
+  install(FILES ${ONNXRUNTIME_ROOT}/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR}/onnxruntime OPTIONAL)
+  install(FILES ${ONNXRUNTIME_ROOT}/ThirdPartyNotices.txt DESTINATION ${CMAKE_INSTALL_DOCDIR}/onnxruntime OPTIONAL)
+elseif(NOT USE_SYSTEM_ONNXRUNTIME)
   if(APPLE)
     file(GLOB ORT_LIBS ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.*.dylib)
   else()
