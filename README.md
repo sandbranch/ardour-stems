@@ -19,11 +19,11 @@ Ardour 9.8 on Ubuntu 26.04. There are no packages: you build it from source.
 macOS and Windows are not built or tried yet, although the script only uses
 what Ardour's Lua offers on all three.
 
-**Written in collaboration with Claude Code**, Anthropic's AI coding tool.
-Ardour does not accept code written with an LLM, so none of this is offered as
-code for Ardour; it is a separate tool, and the approach is described in
-[Notes for Ardour developers](#notes-for-ardour-developers) for anyone who wants
-to build it differently.
+This PoC was written in collaboration with Claude Code, Anthropic's AI coding
+tool. Because of this, the code is not suitable for direct integration into
+Ardour, but it is offered as a separate tool for now. The approach is described
+in [Notes for Ardour developers](#notes-for-ardour-developers) for anyone who
+wants to build it differently.
 
 **Read [the licence questions](#the-licence-questions) before you use the
 stems for anything you release.** The code is free software; the trained model
