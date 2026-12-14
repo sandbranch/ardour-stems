@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ardour-stems: stem separation inside Ardour</title>
+<meta name="description" content="Split audio regions in Ardour into drums, bass, other and vocals with Demucs. Runs on your CPU: no Python, no GPU, no server.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2316181b'/%3E%3Cg fill='%2369d36b'%3E%3Crect x='5' y='7' width='22' height='3' rx='1.5'/%3E%3Crect x='5' y='13' width='15' height='3' rx='1.5'/%3E%3Crect x='5' y='19' width='19' height='3' rx='1.5'/%3E%3Crect x='5' y='25' width='11' height='3' rx='1.5'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #131518;
+    --panel: #1b1e22;
+    --line: #2b2f35;
+    --text: #e6e8eb;
+    --muted: #a3a9b1;
+    --accent: #69d36b;
+    --accent-ink: #0d1a0d;
+    --code-bg: #0e1012;
+    --max: 60rem;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, Cantarell, sans-serif;
+  }
+  a { color: var(--accent); }
+  a:hover { color: #8fe590; }
+  .wrap { max-width: var(--max); margin: 0 auto; padding: 0 1.25rem; }
+
+  header.wrap { padding-top: 4.5rem; padding-bottom: 2.5rem; }
+  .name {
+    font: 600 0.95rem/1 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    color: var(--accent);
+    letter-spacing: 0.02em;
+    margin: 0 0 1.25rem;
+  }
+  h1 {
+    font-size: clamp(2rem, 4.6vw, 3.1rem);
+    line-height: 1.12;
+    letter-spacing: -0.015em;
+    margin: 0 0 1.25rem;
+    max-width: 16em;
+  }
+  .lede { font-size: 1.2rem; color: var(--muted); max-width: 38em; margin: 0 0 2rem; }
+  .lede strong { color: var(--text); font-weight: 600; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+  .btn {
+    display: inline-block;
+    padding: 0.7rem 1.2rem;
+    border-radius: 8px;
+    font-weight: 600;
+    text-decoration: none;
+    border: 1px solid var(--line);
+    color: var(--text);
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .btn:hover { border-color: var(--accent); color: var(--text); }
+  .btn.primary:hover { background: #8fe590; color: var(--accent-ink); }
+
+  figure { margin: 0 0 1rem; }
+  figure img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  }
+  figcaption { color: var(--muted); font-size: 0.92rem; margin-top: 0.8rem; }
+
+  section.wrap { padding-top: 3.5rem; padding-bottom: 0.5rem; }
+  h2 { font-size: 1.55rem; letter-spacing: -0.01em; margin: 0 0 1rem; }
+  h3 { font-size: 1.08rem; margin: 1.6rem 0 0.4rem; }
+  p { margin: 0 0 1rem; max-width: 42em; }
+  .muted { color: var(--muted); }
+
+  .steps { list-style: none; padding: 0; margin: 1.5rem 0 0; display: grid; gap: 1rem;
+           grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); counter-reset: step; }
+  .steps li { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+              padding: 1.1rem 1.2rem; counter-increment: step; }
+  .steps li::before { content: counter(step); display: inline-grid; place-items: center;
+                      width: 1.7rem; height: 1.7rem; border-radius: 50%; background: var(--accent);
+                      color: var(--accent-ink); font-weight: 700; font-size: 0.9rem; margin-bottom: 0.6rem; }
+  .steps strong { display: block; margin-bottom: 0.25rem; }
+  .steps span { color: var(--muted); font-size: 0.95rem; }
+
+  .facts { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+           margin: 1.5rem 0 0; }
+  .fact { border-top: 2px solid var(--accent); padding-top: 0.7rem; }
+  .fact b { display: block; font-size: 1.35rem; }
+  .fact span { color: var(--muted); font-size: 0.93rem; }
+
+  .menu { font-weight: 600; white-space: nowrap; }
+  code, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 0.9em; }
+  :not(pre) > code { background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 0.05em 0.35em; }
+  pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 10px;
+        padding: 1rem 1.2rem; overflow-x: auto; line-height: 1.5; margin: 0 0 1rem; }
+
+  .dialog { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+            padding: 1.1rem 1.3rem; max-width: 40em; margin: 0 0 1rem; font-size: 0.95rem; }
+  .dialog p:last-child { margin-bottom: 0; }
+  .dialog .title { font-weight: 600; text-align: center; margin-bottom: 0.8rem; }
+
+  table { border-collapse: collapse; width: 100%; max-width: 46rem; margin: 0 0 1rem; font-size: 0.95rem; }
+  th, td { text-align: left; padding: 0.55rem 0.8rem 0.55rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+
+  footer.wrap { margin-top: 4rem; padding-top: 2rem; padding-bottom: 3rem; color: var(--muted); font-size: 0.92rem; }
+  footer.wrap::before { content: ""; display: block; border-top: 1px solid var(--line); margin-bottom: 2rem; }
+  footer p { max-width: none; }
+</style>
+</head>
+<body>
+
+<header class="wrap">
+  <p class="name">ardour-stems</p>
+  <h1>Split any audio region into drums, bass, vocals and the rest, right inside Ardour.</h1>
+  <p class="lede">Select a region, run <span class="menu">Separate Stems</span>, and the stems come back as new tracks lined up under the original. It runs Meta's Demucs v4 model on your own CPU: <strong>no Python, no GPU, no server.</strong></p>
+  <div class="buttons">
+    <a class="btn primary" href="#install">Install</a>
+    <a class="btn" href="https://github.com/sandbranch/ardour-stems">Source on GitHub</a>
+  </div>
+</header>
+
+<div class="wrap">
+  <figure>
+    <img src="ardour-stems-in-ardour.webp" width="1726" height="1028"
+         alt="Ardour's editor with a song on one track and, below it, four new tracks named drums, bass, other and vocals, each holding only its own part of the song.">
+    <figcaption>One region in, four stems out: drums, bass, other and vocals, each on its own track at the region's position. Ardour 9.8 on Linux.</figcaption>
+  </figure>
+</div>
+
+<section class="wrap" id="use">
+  <h2>How you use it</h2>
+  <ol class="steps">
+    <li><strong>Select regions</strong><span>One or more audio regions, on any tracks.</span></li>
+    <li><strong>Run the action</strong><span><span class="menu">Edit &gt; Lua Scripts &gt; Separate Stems</span>, or its toolbar button.</span></li>
+    <li><strong>Get your stems</strong><span>Four new tracks per region, at its position, sample rate and exact length.</span></li>
+  </ol>
+  <p style="margin-top:1.5rem">A progress dialog follows each region, and <b>Cancel</b> stops the work and leaves nothing behind. The region's gain is applied to the stems; its envelope and fades are not.</p>
+
+  <h3>The first time</h3>
+  <p>The model's trained weights are not shipped with ardour-stems (see <a href="#licence">why</a>). The first time you run it, it asks:</p>
+  <div class="dialog">
+    <div class="title">Separate Stems</div>
+    <p>Separate Stems needs the Demucs model weights (84 MB). They are downloaded once from the Demucs author's page, huggingface.co/adefossez/HTDemucs, and kept in ~/.local/share/ardour-stems.</p>
+    <p>The author has not given the weights a licence: the Demucs README says their licence is unclear, because some of the training data was for research use only. If you plan to release music made with these stems commercially, check this first.</p>
+    <p>Download them now?</p>
+  </div>
+  <p>Say yes and it downloads the file, checks its SHA-256, and carries on with the separation. After that it never downloads anything again.</p>
+
+  <div class="facts">
+    <div class="fact"><b>About 2 minutes</b><span>for a 3:50 song on a 12-core Ryzen 9 5900X</span></div>
+    <div class="fact"><b>3 GB</b><span>of memory while it runs</span></div>
+    <div class="fact"><b>Demucs v4</b><span>the hybrid transformer model, htdemucs</span></div>
+    <div class="fact"><b>Linux</b><span>tested with Ardour 9.8; macOS and Windows planned</span></div>
+  </div>
+</section>
+
+<section class="wrap" id="install">
+  <h2>Install</h2>
+  <p>There are no packages yet, so you build it. It needs CMake 3.20 or newer, a C++20 compiler, and the development packages for libsndfile, libsamplerate and Eigen. On Ubuntu or Debian:</p>
+<pre><code>sudo apt install cmake g++ pkg-config libsndfile1-dev libsamplerate0-dev libeigen3-dev
+git clone --recurse-submodules https://github.com/sandbranch/ardour-stems
+cd ardour-stems
+cmake -S . -B build
+cmake --build build
+cmake --install build --prefix ~/.local
+install -Dm644 lua/ardour_stems.lua ~/.config/ardour9/scripts/ardour_stems.lua</code></pre>
+  <p>CMake fetches Microsoft's ONNX Runtime (pinned by hash) and installs it privately next to the program, so the build folder can be deleted afterwards.</p>
+  <p>Then in Ardour, open <span class="menu">Edit &gt; Lua Scripts &gt; Script Manager</span>, pick an empty slot under Action Scripts, press <b>Add/Set</b> and choose <b>Separate Stems</b>. From then on it is in the <span class="menu">Edit &gt; Lua Scripts</span> menu.</p>
+  <p class="muted">Updating later? Remove Separate Stems in the Script Manager and add it again: Ardour keeps its own compiled copy of the script and does not reread the file.</p>
+</section>
+
+<section class="wrap" id="licence">
+  <h2>About the model and its licence</h2>
+  <p>All the code here is free software: ardour-stems is GPL-2.0-or-later, like Ardour, and everything it builds on is under MIT, BSD, LGPL, MPL or Apache licences. The trained Demucs weights are different. Their author, Alexandre Défossez, writes in the Demucs README that their licence is not clear, because the MUSDB18 training data was partly for research use only, and that the 6-stem weights likely fall under CC BY-NC.</p>
+  <p>So ardour-stems ships the Demucs network <em>without</em> its weights: a 6 MB file of structure, exported from Demucs's MIT-licensed code. Your machine downloads the weights from their author's own Hugging Face page, with your consent, which is also what <code>pip install demucs</code> does. They are checked against a pinned SHA-256 before every run. What you may do with them is between you and their author; for music you release commercially, check first.</p>
+  <table>
+    <tr><th>Model</th><th>Stems</th><th>Weights, downloaded from</th></tr>
+    <tr><td>htdemucs</td><td>drums, bass, other, vocals</td><td>huggingface.co/adefossez/HTDemucs (84 MB)</td></tr>
+    <tr><td>htdemucs_6s</td><td>adds guitar and piano</td><td>huggingface.co/adefossez/HTDemucs-6s (55 MB), command line only for now</td></tr>
+  </table>
+</section>
+
+<section class="wrap" id="how">
+  <h2>How it works</h2>
+  <p>Two parts. <b>Separate Stems</b> is a Lua action script, the kind Ardour runs from its Edit menu. It starts the <code>ardour-stems</code> program, follows its progress, and imports the stems as tracks. The program reads the region's audio with libsndfile, resamples it with libsamplerate (the same two libraries Ardour uses), runs Demucs with ONNX Runtime, and writes one WAV file per stem.</p>
+  <p>The two talk only through files: the program rewrites a progress file twice a second and stops as soon as a cancel file appears. That needs no shell, so the same script can work on Linux, macOS and Windows, and it lets the dialog tell a slow step from a crash.</p>
+  <p>It stands on the work of others: <a href="https://github.com/adefossez/demucs">Demucs</a> by Alexandre Défossez and Meta AI (Rouard, Massa and Défossez, <i>Hybrid Transformers for Music Source Separation</i>, ICASSP 2023), <a href="https://github.com/sevagh/demucs.onnx">demucs.onnx</a> by Sevag H., <a href="https://onnxruntime.ai">ONNX Runtime</a> by Microsoft, <a href="https://libsndfile.github.io/libsndfile/">libsndfile</a>, <a href="https://libsndfile.github.io/libsamplerate/">libsamplerate</a> and <a href="https://gitlab.com/libeigen/eigen">Eigen</a>. The full list with licences is in <a href="https://github.com/sandbranch/ardour-stems/blob/main/NOTICE.md">NOTICE.md</a>.</p>
+</section>
+
+<footer class="wrap">
+  <p>ardour-stems is free software under the GPL-2.0-or-later. It is an independent project, not part of Ardour and not made by the Ardour developers. Source, issues and the full README: <a href="https://github.com/sandbranch/ardour-stems">github.com/sandbranch/ardour-stems</a>.</p>
+</footer>
+
+</body>
+</html>

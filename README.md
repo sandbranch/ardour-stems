@@ -1,16 +1,37 @@
 # ardour-stems
 
 Stem separation for [Ardour](https://ardour.org). Select audio regions, run
-**Separate Stems**, and each region comes back as four new tracks (drums, bass,
-other, vocals) lined up under the original.
+**Edit > Lua Scripts > Separate Stems**, and each region comes back as four new
+tracks (drums, bass, other, vocals) lined up under the original.
 
 The separation is [Demucs v4](https://github.com/adefossez/demucs) (htdemucs)
 running on [ONNX Runtime](https://onnxruntime.ai) through
-[demucs.onnx](https://github.com/sevagh/demucs.onnx): no Python at run time, and
-it works on any recent CPU. A 3:53 song takes about a minute on a 12-core desktop.
+[demucs.onnx](https://github.com/sevagh/demucs.onnx): no Python, no GPU, no
+server. A 3:50 song takes about two minutes on a 12-core Ryzen 9 5900X and
+uses 3 GB of memory.
 
-Status: early, being built and tested on Ubuntu 26.04 with Ardour 9.8. A second
-mode that sends the work to your own GPU server is planned.
+Website: https://sandbranch.github.io/ardour-stems/
+
+**Status:** works on Linux, tested with Ardour 9.8 on Ubuntu 26.04. There are
+no packages yet: you build it from source. macOS and Windows are planned: the
+script only uses what Ardour's Lua offers on all three systems, but neither it
+nor the program has been built or tried there yet. A second mode that sends
+the work to your own GPU server is planned too.
+
+## Using it
+
+1. Select one or more audio regions.
+2. Run **Edit > Lua Scripts > Separate Stems**.
+3. The first time only, it asks to download the model weights (84 MB) from the
+   Demucs author's page. See [Model and weights](#model-and-weights).
+4. A progress dialog follows each region. **Cancel** stops the work and leaves
+   nothing behind.
+5. The stems arrive as new tracks named after the region, at the region's
+   position, sample rate and exact length. The region's gain is applied to
+   them; its envelope and fades are not.
+
+While it runs, the work happens in a `stems-work-...` folder inside the session,
+which is removed when it finishes or is cancelled.
 
 ## How it fits together
 
@@ -83,17 +104,32 @@ complete `build/models/htdemucs.ort` with the weights inside (needs
     install -Dm644 lua/ardour_stems.lua ~/.config/ardour9/scripts/ardour_stems.lua
 
 This copies the program, its private ONNX Runtime and the models under
-`~/.local`, so the build tree can be removed afterwards. Proper packages come
-later.
+`~/.local`, so the build tree can be removed afterwards.
 
-Then in Ardour: **Edit > Lua Scripts > Script Manager**, add **Separate Stems**
-to an action button, select regions, press it.
+Then, in Ardour: **Edit > Lua Scripts > Script Manager**, select an empty slot
+under Action Scripts, press **Add/Set** and choose **Separate Stems**. It then
+appears in **Edit > Lua Scripts**, and as a toolbar button if Ardour shows
+action buttons.
+
+**After updating the script,** remove **Separate Stems** in the Script Manager
+and add it again: Ardour keeps its own compiled copy of an action script
+(in `~/.config/ardour9/ui_scripts`) and does not reread the file.
+
+If Ardour's Lua sandbox is on (`sandbox-all-lua-scripts`), the action cannot
+start the program and says so.
 
 ## Command line
 
     ardour-stems --model htdemucs.onnx --weights 955717e8.safetensors --out stems/ song.wav
 
 See `ardour-stems --help` for region offsets and progress reporting.
+
+Six stems (adding guitar and piano) work from the command line with
+`--model htdemucs_6s.onnx` and its own weights (`ardour-stems --fetch --model
+htdemucs_6s.onnx --weights 5c90dfd2.safetensors` downloads them). The Demucs
+author notes that the piano stem has "a lot of bleeding and artifacts", and in
+our test much of a piano part ended up in the guitar stem, so the Ardour action
+uses four stems for now.
 
 ## Licence
 
