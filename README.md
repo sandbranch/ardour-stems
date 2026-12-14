@@ -12,7 +12,7 @@ uses 3 GB of memory.
 
 Website: https://sandbranch.github.io/ardour-stems/
 
-**This is a proof of concept.** It shows that stem separation can run inside
+**This is a working proof of concept.** It shows that stem separation can run inside
 Ardour today, with no Python and no change to Ardour, and that the model can be
 fetched on demand without anyone hosting it. It works on Linux, tested with
 Ardour 9.8 on Ubuntu 26.04. There are no packages: you build it from source.
