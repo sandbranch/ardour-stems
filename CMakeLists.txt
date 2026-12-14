@@ -97,7 +97,12 @@ install(FILES lua/ardour_stems.lua DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-s
 # The models without weights (scripts/make-weightless-model.py); the action
 # downloads the weights from the Demucs author on first use.
 install(FILES models/htdemucs.onnx models/htdemucs.weights models/htdemucs_6s.onnx models/htdemucs_6s.weights DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-stems)
-# Optional: complete models made locally by scripts/make-model.sh, copied (not
-# linked) so the install survives the build tree being moved or cleaned.
-install(FILES ${CMAKE_BINARY_DIR}/models/htdemucs.ort ${CMAKE_BINARY_DIR}/models/htdemucs_6s.ort
-  DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-stems OPTIONAL)
+# Complete models made locally by scripts/make-model.sh are installed only on
+# request: the action prefers them, so installing one by accident would hide
+# the normal download path. Copied (not linked) so the install survives the
+# build tree being moved or cleaned.
+option(INSTALL_LOCAL_MODELS "Also install the complete .ort models from scripts/make-model.sh" OFF)
+if(INSTALL_LOCAL_MODELS)
+  install(FILES ${CMAKE_BINARY_DIR}/models/htdemucs.ort ${CMAKE_BINARY_DIR}/models/htdemucs_6s.ort
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-stems OPTIONAL)
+endif()

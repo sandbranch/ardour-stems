@@ -74,8 +74,8 @@ Read the licence note below before you use the stems commercially.
 Alternatively, `scripts/make-model.sh` converts Meta's checkpoint into a
 complete `build/models/htdemucs.ort` with the weights inside (needs
 [uv](https://docs.astral.sh/uv/) and a 2 GB Python environment; add
-`--six-source` for six stems). If that file is installed, the action uses it
-and downloads nothing.
+`--six-source` for six stems). To install it as well, configure with
+`-DINSTALL_LOCAL_MODELS=ON`; the action then uses it and downloads nothing.
 
 ## Install (per user, for now)
 
