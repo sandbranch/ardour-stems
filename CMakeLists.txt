@@ -71,7 +71,7 @@ target_include_directories(demucsonnx PUBLIC ${ORT_SHIM})
 target_link_libraries(demucsonnx PUBLIC ${ORT_TARGET} Eigen3::Eigen)
 target_compile_options(demucsonnx PRIVATE -w)   # upstream code; its warnings are not ours to fix here
 
-add_executable(ardour-stems src/main.cpp)
+add_executable(ardour-stems src/main.cpp src/status.cpp src/fetch.cpp src/sha256.cpp)
 target_link_libraries(ardour-stems PRIVATE demucsonnx PkgConfig::SNDFILE PkgConfig::SAMPLERATE Threads::Threads)
 target_compile_options(ardour-stems PRIVATE -Wall -Wextra)
 if(NOT USE_SYSTEM_ONNXRUNTIME)
@@ -96,7 +96,7 @@ install(FILES third_party/demucs.onnx/LICENSE DESTINATION ${CMAKE_INSTALL_DOCDIR
 install(FILES lua/ardour_stems.lua DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-stems)
 # The models without weights (scripts/make-weightless-model.py); the action
 # downloads the weights from the Demucs author on first use.
-install(FILES models/htdemucs.onnx models/htdemucs_6s.onnx DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-stems)
+install(FILES models/htdemucs.onnx models/htdemucs.weights models/htdemucs_6s.onnx models/htdemucs_6s.weights DESTINATION ${CMAKE_INSTALL_DATADIR}/ardour-stems)
 # Optional: complete models made locally by scripts/make-model.sh, copied (not
 # linked) so the install survives the build tree being moved or cleaned.
 install(FILES ${CMAKE_BINARY_DIR}/models/htdemucs.ort ${CMAKE_BINARY_DIR}/models/htdemucs_6s.ort

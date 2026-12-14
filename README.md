@@ -14,13 +14,21 @@ mode that sends the work to your own GPU server is planned.
 
 ## How it fits together
 
-- `lua/ardour_stems.lua`: the Ardour editor action. It hands the region's audio
-  files to the program, shows progress, and imports the stems as tracks.
+- `lua/ardour_stems.lua`: the Ardour editor action. It starts the program with
+  Ardour's `os.forkexec`, shows progress, and imports the stems as tracks. It
+  needs no shell, so the same script can serve Linux, macOS and Windows.
 - `src/main.cpp`: the `ardour-stems` program. Reads the region with libsndfile,
   resamples with libsamplerate (the same two libraries Ardour uses), runs Demucs,
   and writes one WAV per stem at the region's own sample rate and exact length.
   The region's gain is applied to the stems; its envelope and fades are not.
+- `src/status.cpp`: how the two talk, through files only. The program rewrites
+  a progress file twice a second (`<fraction> <beat>`, then `done`, `cancelled`
+  or `error: ...`), so the action can tell a crash from a slow step, and it
+  stops as soon as the action creates a cancel file.
+- `src/fetch.cpp`, `src/sha256.cpp`: downloading and checking the weights.
 - `third_party/demucs.onnx`: upstream inference code, used unmodified.
+
+Linux is the only platform built and tested so far.
 
 ## Build
 
@@ -54,11 +62,12 @@ Demucs itself downloads them from:
 | `htdemucs.onnx` | `955717e8.safetensors`, 84 MB | huggingface.co/adefossez/HTDemucs |
 | `htdemucs_6s.onnx` | `5c90dfd2.safetensors`, 55 MB | huggingface.co/adefossez/HTDemucs-6s |
 
-The first time you press **Separate Stems**, it asks before downloading the
-weights (with curl or wget), checks them against a pinned SHA-256, and keeps
-them in `~/.local/share/ardour-stems`. Nothing is downloaded after that. The
-program reads the weights straight from that file; each model also checks that
-it was given the right one.
+Each model's `.weights` file names its weights file, URL (pinned to the
+author's commit) and SHA-256. The first time you press **Separate Stems**, it
+asks before downloading the weights; `ardour-stems --fetch` downloads them with
+curl or wget, checks them, and keeps them in `~/.local/share/ardour-stems`.
+Nothing is downloaded after that. The program reads the weights straight from
+that file and checks its SHA-256 again on every run (0.3 s).
 
 Read the licence note below before you use the stems commercially.
 

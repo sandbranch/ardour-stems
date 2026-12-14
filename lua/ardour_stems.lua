@@ -6,14 +6,20 @@ ardour {
 	description = [[Split each selected audio region into drums, bass, other and vocals with Demucs, and add the stems as new tracks at the region's position.]]
 }
 
+-- This script only starts the ardour-stems program (os.forkexec) and reads the
+-- files it writes, so it needs no shell. The program reports through a
+-- progress file: "<fraction> <beat>" while it runs, then "done", "cancelled"
+-- or "error: <message>". The beat changes twice a second while the program
+-- lives, so a file that stops changing means it has died.
+
 function factory () return function ()
 
 	local function fail (msg)
 		LuaDialog.Message ("Separate Stems", msg, LuaDialog.MessageType.Error, LuaDialog.ButtonType.Close):run ()
 	end
 
-	-- os.execute is missing when Ardour's Lua sandbox is on, and on Windows.
-	if not os.execute then
+	-- os.forkexec is missing when Ardour's Lua sandbox is on.
+	if not os.forkexec then
 		fail ("Separate Stems runs an external program, which Ardour's Lua sandbox does not allow. Set sandbox-all-lua-scripts to 0 in Ardour's ui_config file to turn the sandbox off.")
 		return
 	end
@@ -29,11 +35,6 @@ function factory () return function ()
 		return nil
 	end
 
-	-- single-quote for /bin/sh
-	local function q (s)
-		return "'" .. string.gsub (s, "'", "'\\''") .. "'"
-	end
-
 	local function read_file (path)
 		local f = io.open (path, "r")
 		if not f then return nil end
@@ -44,16 +45,6 @@ function factory () return function ()
 		return s
 	end
 
-	-- Polls every 0.1 s for up to `seconds`, until `path` has content.
-	local function wait_for (path, seconds)
-		for _ = 1, seconds * 10 do
-			local s = read_file (path)
-			if s then return s end
-			ARDOUR.LuaAPI.usleep (100000)
-		end
-		return nil
-	end
-
 	local function file_size (path)
 		local f = io.open (path, "rb")
 		if not f then return 0 end
@@ -62,30 +53,48 @@ function factory () return function ()
 		return n or 0
 	end
 
-	-- Runs a shell command in the background, so the progress window stays
-	-- alive. The wrapper keeps the pid (for cancel) and the exit status, so a
-	-- crash is noticed even though the command never reports it. Both files
-	-- are written under another name and renamed, so they are never read half
-	-- written. Returns the pid and status file names.
-	local function start (cmd, base)
-		local pidf, statusf = base .. ".pid", base .. ".status"
-		os.execute ("( " .. cmd .. " & echo $! > " .. q (pidf .. ".tmp") .. "; mv " .. q (pidf .. ".tmp") .. " " .. q (pidf)
-			.. "; wait $!; echo $? > " .. q (statusf .. ".tmp") .. "; mv " .. q (statusf .. ".tmp") .. " " .. q (statusf) .. " ) 2>/dev/null &")
-		return pidf, statusf
+	local function touch (path)
+		local f = io.open (path, "w")
+		if f then f:close () end
 	end
 
-	-- Waits for a command from start(), showing progress() (0..1). Returns its
-	-- exit status, or nil if the user cancelled, in which case the command and
-	-- its children have been stopped before this returns.
-	local function wait (pdialog, pidf, statusf, label, progress)
+	-- key=value lines, # comments
+	local function read_settings (path)
+		local t = {}
+		for line in string.gmatch (read_file (path) or "", "[^\r\n]+") do
+			local k, v = string.match (line, "^([%w_]+)=(.*)$")
+			if k then t[k] = v end
+		end
+		return t
+	end
+
+	local function finished (state)
+		return state == "done" or state == "cancelled" or (state ~= nil and string.sub (state, 1, 6) == "error:")
+	end
+
+	-- Follows a program started with forkexec until it finishes. Returns
+	-- "done", "cancelled" or "error: ...". Its progress (0..1) is mapped
+	-- through scale () for the progress window.
+	local function follow (pdialog, progress, cancel, label, scale)
+		local last, quiet = nil, 0
 		while true do
-			local status = read_file (statusf)
-			if status then return status end
-			if pdialog:progress (progress (), label) or pdialog:canceled () then
-				local pid = wait_for (pidf, 5)
-				if pid then os.execute ("pkill -P " .. pid .. "; kill " .. pid) end
-				wait_for (statusf, 10)
-				return nil
+			local state = read_file (progress)
+			if finished (state) then return state end
+			if state ~= last then last, quiet = state, 0 else quiet = quiet + 1 end
+			-- 150 polls of 0.2 s: 30 s without a beat
+			if quiet > 150 then
+				return "error: the program stopped answering (it may have crashed or run out of memory)"
+			end
+			local frac = tonumber (string.match (state or "", "^(%S+)")) or 0
+			if pdialog:progress (scale (frac), label) or pdialog:canceled () then
+				touch (cancel)
+				-- The program stops within a second; wait for it, so nothing
+				-- writes into the work folder after it is removed.
+				for _ = 1, 50 do
+					if finished (read_file (progress)) then break end
+					ARDOUR.LuaAPI.usleep (200000)
+				end
+				return "cancelled"
 			end
 			ARDOUR.LuaAPI.usleep (200000)
 		end
@@ -102,17 +111,6 @@ function factory () return function ()
 		return first_existing (list)
 	end
 
-	-- The model we ship holds no weights. They are the Demucs author's own file
-	-- on Hugging Face (the source Demucs itself downloads from first), fetched
-	-- once with the user's consent and checked against this hash.
-	local WEIGHTS = {
-		file   = "955717e8.safetensors",
-		size   = 84025440,
-		sha256 = "d9fa14133cfcc034a6758923bb3a8ca9f8dfd0b582134643bbf83f72c17576dd",
-		page   = "huggingface.co/adefossez/HTDemucs",
-		url    = "https://huggingface.co/adefossez/HTDemucs/resolve/cbc8a9b1a87023b7fd74e7b3412e6321c0eab003/955717e8.safetensors",
-	}
-
 	local binary = first_existing ({
 		home .. "/.local/bin/ardour-stems",
 		"/usr/local/bin/ardour-stems",
@@ -122,18 +120,29 @@ function factory () return function ()
 		fail ("Cannot find the ardour-stems program. Install it to ~/.local/bin or /usr/bin.")
 		return
 	end
+
 	-- A model built locally with scripts/make-model.sh has the weights inside.
+	-- The model we ship has none; its .weights file says where the Demucs
+	-- author publishes them, and they are fetched once, with consent.
 	local model = find_data ("htdemucs.ort")
+	local source = nil
 	local weights = nil
-	local needs_weights = false
 	if not model then
 		model = find_data ("htdemucs.onnx")
 		if not model then
 			fail ("Cannot find the Demucs model (htdemucs.onnx). Install it to ~/.local/share/ardour-stems or /usr/share/ardour-stems.")
 			return
 		end
-		weights = find_data (WEIGHTS.file)
-		needs_weights = true
+		local sidecar = string.gsub (model, "%.onnx$", ".weights")
+		source = read_settings (sidecar)
+		if not source.file or not tonumber (source.size) then
+			fail ("Cannot read " .. sidecar .. ", which says where the model's weights come from.")
+			return
+		end
+		for _, d in ipairs (share_dirs) do
+			local p = d .. "/" .. source.file
+			if exists (p) and file_size (p) == tonumber (source.size) then weights = p break end
+		end
 	end
 
 	local regions = {}
@@ -148,53 +157,46 @@ function factory () return function ()
 	end
 
 	-- Work inside the session folder: it is ours, writable, and on the disk the
-	-- audio lives on. Import copies the stems into the session, so the folder
-	-- is removed again at the end.
+	-- audio lives on. The program makes the folder; import copies the stems
+	-- into the session, so it is removed again at the end.
 	local work = string.gsub (Session:path (), "/+$", "") .. "/stems-work-" .. os.time ()
-	os.execute ("mkdir -p " .. q (work))
 	local function cleanup ()
-		os.execute ("rm -rf " .. q (work))
+		os.forkexec (binary, "--remove-work", work)
 	end
 
 	local pdialog = nil
 
-	if needs_weights and not weights then
+	if source and not weights then
+		local mb = math.floor (tonumber (source.size) / 1e6 + 0.5)
+		local where = source.page or source.url
 		local ok = LuaDialog.Message ("Separate Stems",
-			"Separate Stems needs the Demucs model weights (84 MB). They are downloaded once from "
-			.. "the Demucs author's page, " .. WEIGHTS.page .. ", and kept in " .. user_dir .. ".\n\n"
+			"Separate Stems needs the Demucs model weights (" .. mb .. " MB). They are downloaded once from "
+			.. "the Demucs author's page, " .. where .. ", and kept in " .. user_dir .. ".\n\n"
 			.. "The author has not given the weights a licence: the Demucs README says their licence "
 			.. "is unclear, because some of the training data was for research use only.\n\n"
 			.. "Download them now?",
 			LuaDialog.MessageType.Question, LuaDialog.ButtonType.Yes_No):run ()
-		if ok ~= LuaDialog.Response.Yes then
-			cleanup ()
+		if ok ~= LuaDialog.Response.Yes then return end
+		local target = user_dir .. "/" .. source.file
+		local progress, cancel = work .. "/download.progress", work .. "/cancel"
+		pdialog = LuaDialog.ProgressWindow ("Separate Stems", true)
+		if not os.forkexec (binary, "--fetch", "--model", model, "--weights", target,
+				"--progress", progress, "--cancel", cancel) then
+			pdialog:done ()
+			fail ("Cannot start " .. binary .. ".")
 			return
 		end
-		local final = user_dir .. "/" .. WEIGHTS.file
-		local part = final .. ".part"
-		local script = "mkdir -p " .. q (user_dir) .. " || exit 1\n"
-			.. "if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 3 -o " .. q (part) .. " " .. q (WEIGHTS.url) .. " || exit 1\n"
-			.. "elif command -v wget >/dev/null 2>&1; then wget -q -O " .. q (part) .. " " .. q (WEIGHTS.url) .. " || exit 1\n"
-			.. "else echo 'Downloading needs curl or wget; neither is installed.' >&2; exit 1; fi\n"
-			.. "if ! echo " .. q (WEIGHTS.sha256 .. "  " .. part) .. " | sha256sum -c --status; then\n"
-			.. "  rm -f " .. q (part) .. "; echo 'The download does not match the expected file (SHA-256).' >&2; exit 1; fi\n"
-			.. "mv " .. q (part) .. " " .. q (final) .. "\n"
-		local base = work .. "/download"
-		pdialog = LuaDialog.ProgressWindow ("Separate Stems", true)
-		local pidf, statusf = start ("sh -c " .. q (script) .. " 2> " .. q (base .. ".log"), base)
-		local status = wait (pdialog, pidf, statusf, "Downloading the Demucs weights (84 MB)",
-			function () return file_size (part) / WEIGHTS.size end)
-		if status ~= "0" then
-			os.execute ("rm -f " .. q (part))
+		local state = follow (pdialog, progress, cancel,
+			"Downloading the Demucs weights (" .. mb .. " MB)", function (f) return f end)
+		if state ~= "done" then
 			pdialog:done ()
-			if status then
-				fail ("Downloading the weights from " .. WEIGHTS.page .. " failed:\n"
-					.. (read_file (base .. ".log") or ("status " .. status)))
+			if state ~= "cancelled" then
+				fail ("Downloading the weights from " .. where .. " failed:\n" .. string.gsub (state, "^error: ", ""))
 			end
 			cleanup ()
 			return
 		end
-		weights = final
+		weights = target
 	end
 
 	local rate = Session:nominal_sample_rate ()
@@ -202,52 +204,57 @@ function factory () return function ()
 
 	for i, r in ipairs (regions) do
 		local ar = r:to_audioregion ()
+		local dir = work .. "/" .. i
+		local progress, list, cancel = dir .. ".progress", dir .. ".list", work .. "/cancel"
+		local args = {
+			binary,
+			"--model", model,
+			"--out", dir,
+			"--name", (string.gsub (r:name (), "[/\\]", "_")),
+			"--start", tostring (r:start ():samples ()),
+			"--length", tostring (r:length ():samples ()),
+			"--session-rate", tostring (rate),
+			"--gain", tostring (ar:scale_amplitude ()),
+			"--progress", progress,
+			"--list", list,
+			"--cancel", cancel,
+		}
+		if weights then
+			table.insert (args, "--weights")
+			table.insert (args, weights)
+		end
 		-- Ardour keeps a stereo region as one mono file per channel.
-		local inputs = ""
 		for c = 0, math.min (ar:n_channels (), 2) - 1 do
-			inputs = inputs .. " " .. q (r:source (c):to_filesource ():path ())
+			table.insert (args, r:source (c):to_filesource ():path ())
 		end
 
-		local dir = work .. "/" .. i
-		local progress = dir .. ".progress"
-		local cmd = q (binary)
-			.. " --model " .. q (model)
-			.. (weights and (" --weights " .. q (weights)) or "")
-			.. " --out " .. q (dir)
-			.. " --name " .. q ((string.gsub (r:name (), "[/\\]", "_")))
-			.. " --start " .. r:start ():samples ()
-			.. " --length " .. r:length ():samples ()
-			.. " --session-rate " .. rate
-			.. " --gain " .. ar:scale_amplitude ()
-			.. " --progress " .. q (progress)
-			.. inputs
-			.. " > " .. q (dir .. ".files") .. " 2> " .. q (dir .. ".log")
-		local pidf, statusf = start (cmd, dir)
+		if not os.forkexec (table.unpack (args)) then
+			pdialog:done ()
+			fail ("Cannot start " .. binary .. ".")
+			cleanup ()
+			return
+		end
 		local label = string.format ("Separating '%s' (%d of %d)", r:name (), i, #regions)
-		local status = wait (pdialog, pidf, statusf, label,
-			function ()
-				local p = read_file (progress)
-				return ((p == "done" and 1 or tonumber (p) or 0) + i - 1) / #regions
-			end)
-		if not status then
-			-- wait() has stopped the program, so it cannot create the folder again.
+		local state = follow (pdialog, progress, cancel, label,
+			function (f) return (f + i - 1) / #regions end)
+
+		if state == "cancelled" then
 			pdialog:done ()
 			cleanup ()
 			return
 		end
-		local state = read_file (progress) or ""
 
-		-- The program prints one stem path per line on stdout.
+		-- The program lists one stem path per line, written before "done".
 		local files = C.StringVector ()
-		for line in string.gmatch (read_file (dir .. ".files") or "", "[^\n]+") do
+		for line in string.gmatch (read_file (list) or "", "[^\n]+") do
 			if exists (line) then files:push_back (line) end
 		end
 
-		if status ~= "0" or state ~= "done" or files:empty () then
+		if state ~= "done" or files:empty () then
 			pdialog:done ()
-			local log = read_file (dir .. ".log") or ""
-			if log == "" then log = "the program stopped with status " .. status end
-			fail ("Separating '" .. r:name () .. "' failed:\n" .. log)
+			local why = "the program wrote no stems"
+			if state ~= "done" then why = string.gsub (state, "^error: ", "") end
+			fail ("Separating '" .. r:name () .. "' failed:\n" .. why)
 			cleanup ()
 			return
 		end

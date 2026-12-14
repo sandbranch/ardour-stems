@@ -5,6 +5,10 @@
 // Copyright (C) 2026 the ardour-stems authors
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "fetch.hpp"
+#include "sha256.hpp"
+#include "status.hpp"
+
 #include <demucs.hpp>
 #include <dsp.hpp>
 
@@ -22,16 +26,27 @@
 #include <string>
 #include <vector>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace {
 
+enum class Mode { Separate, Fetch, RemoveWork };
+
 struct Options {
+    Mode mode = Mode::Separate;
     std::string model;
     std::string weights;      // safetensors file for a model built without weights
     std::string out_dir;
     std::string name = "stems";
     std::string progress_file;
+    std::string cancel_file;
+    std::string list_file;
+    std::string work_dir;     // for --remove-work
     std::vector<std::string> inputs;
     long long start = 0;      // in session samples
     long long length = -1;    // in session samples, -1 = to end of file
@@ -44,6 +59,8 @@ void usage(const char *argv0)
 {
     std::cout <<
         "usage: " << argv0 << " --model FILE --out DIR [options] INPUT [INPUT2]\n"
+        "       " << argv0 << " --fetch --model FILE --weights FILE [--progress FILE] [--cancel FILE]\n"
+        "       " << argv0 << " --remove-work DIR\n"
         "\n"
         "Splits INPUT into stems with Demucs v4. Two mono INPUTs are treated as\n"
         "left and right, which is how Ardour stores a stereo region. Prints the\n"
@@ -52,14 +69,20 @@ void usage(const char *argv0)
         "  --model FILE        htdemucs .ort or .onnx model\n"
         "  --weights FILE      the weights, for a model made without them\n"
         "                      (the Demucs author's .safetensors file)\n"
+        "  --fetch             download the weights named in the model's .weights\n"
+        "                      file to --weights FILE, and check them\n"
+        "  --remove-work DIR   delete a work folder of the Ardour action\n"
+        "                      (its name must start with 'stems-work-')\n"
         "  --out DIR           where to write '<name> <stem>.wav'\n"
         "  --name NAME         file name prefix (default: stems)\n"
         "  --start N           first sample to use (default: 0)\n"
         "  --length N          number of samples to use (default: to the end)\n"
         "  --session-rate HZ   start/length are at this rate, not the file's\n"
         "  --gain G            multiply the stems by G (default: 1)\n"
-        "  --progress FILE     keep FILE updated with progress 0..1, then 'done'\n"
-        "                      or 'error: ...'; for callers that poll\n"
+        "  --progress FILE     keep FILE updated with '<progress 0..1> <beat>' twice\n"
+        "                      a second, then 'done', 'cancelled' or 'error: ...'\n"
+        "  --cancel FILE       stop as soon as FILE exists\n"
+        "  --list FILE         also write the stems' paths to FILE, before 'done'\n"
         "  --threads N         CPU threads (default: all cores)\n";
 }
 
@@ -73,6 +96,10 @@ Options parse(int argc, char **argv)
             return argv[++i];
         };
         if (a == "--model") o.model = next();
+        else if (a == "--fetch") o.mode = Mode::Fetch;
+        else if (a == "--remove-work") { o.mode = Mode::RemoveWork; o.work_dir = next(); }
+        else if (a == "--cancel") o.cancel_file = next();
+        else if (a == "--list") o.list_file = next();
         else if (a == "--weights") o.weights = next();
         else if (a == "--out") o.out_dir = next();
         else if (a == "--name") o.name = next();
@@ -86,20 +113,17 @@ Options parse(int argc, char **argv)
         else if (!a.empty() && a[0] == '-') throw std::runtime_error("unknown option " + a);
         else o.inputs.push_back(a);
     }
+    if (o.mode == Mode::RemoveWork) return o;
+    if (o.mode == Mode::Fetch) {
+        if (o.model.empty() || o.weights.empty())
+            throw std::runtime_error("--fetch needs --model and --weights (see --help)");
+        return o;
+    }
     if (o.model.empty() || o.out_dir.empty() || o.inputs.empty() || o.inputs.size() > 2)
         throw std::runtime_error("need --model, --out and one or two inputs (see --help)");
     if (o.start < 0 || o.session_rate < 0 || o.threads < 0 || !std::isfinite(o.gain))
         throw std::runtime_error("--start, --session-rate, --threads and --gain must be sensible numbers");
     return o;
-}
-
-// Written to a temp file and renamed, so a poller never reads half a line.
-void report(const std::string &path, const std::string &text)
-{
-    if (path.empty()) return;
-    std::string tmp = path + ".tmp";
-    { std::ofstream f(tmp, std::ios::trunc); f << text << '\n'; }
-    fs::rename(tmp, path);
 }
 
 struct SndFile {
@@ -265,6 +289,15 @@ std::unique_ptr<demucsonnx::demucs_model> load(const Options &o)
     std::vector<char> weights;
     if (!o.weights.empty()) {
         weights = read_bytes(o.weights);
+        // The model's .weights file, if there is one, has the checksum: a
+        // damaged file of the right size would otherwise give bad stems.
+        if (fs::exists(fs::path(o.model).replace_extension(".weights"))) {
+            Sha256 sum;
+            sum.update(weights.data(), weights.size());
+            if (sum.hex() != read_weights_info(o.model).sha256)
+                throw std::runtime_error(o.weights + " is damaged or belongs to another model; "
+                                         "delete it and Separate Stems will download it again");
+        }
         opts.AddExternalInitializersFromFilesInMemory({WEIGHTS_NAME}, {weights.data()}, {weights.size()});
     }
     try {
@@ -285,7 +318,7 @@ std::unique_ptr<demucsonnx::demucs_model> load(const Options &o)
 
 // Runs Demucs on interleaved stereo at the model rate; returns one interleaved
 // stereo vector per stem, the same length as the input.
-std::vector<std::vector<float>> separate(const Options &o, demucsonnx::demucs_model &model,
+std::vector<std::vector<float>> separate(Status &status, demucsonnx::demucs_model &model,
                                          const std::vector<float> &mix)
 {
     const size_t frames = mix.size() / 2;
@@ -296,7 +329,7 @@ std::vector<std::vector<float>> separate(const Options &o, demucsonnx::demucs_mo
     for (size_t i = 0; i < frames; ++i) { audio(0, i) = mix[2 * i]; audio(1, i) = mix[2 * i + 1]; }
 
     Eigen::Tensor3dXf out = demucsonnx::demucs_inference(model, audio,
-        [&](float p, const std::string &) { report(o.progress_file, std::to_string(std::clamp(p, 0.0f, 1.0f))); });
+        [&](float p, const std::string &) { status.set(p); });
 
     for (int s = 0; s < model.nb_sources; ++s)
         for (size_t i = 0; i < frames; ++i) {
@@ -306,19 +339,19 @@ std::vector<std::vector<float>> separate(const Options &o, demucsonnx::demucs_mo
     return stems;
 }
 
-void run(const Options &o, std::ostream &results)
+void run(const Options &o, std::ostream &results, Status &status)
 {
-    report(o.progress_file, "0");
     const Stereo in = read_input(o);
     auto model = load(o);
     const int model_rate = demucsonnx::SUPPORTED_SAMPLE_RATE;
     const size_t model_frames = (size_t)std::llround((double)in.frames() * model_rate / in.rate);
     const std::vector<std::vector<float>> stems =
-        separate(o, *model, resample(in.samples, in.rate, model_rate, model_frames));
+        separate(status, *model, resample(in.samples, in.rate, model_rate, model_frames));
     model.reset();
 
     fs::create_directories(o.out_dir);
     const int n = (int)stems.size();
+    std::string list;
     for (int s = 0; s < n; ++s) {
         // Back to the source's rate and exact length, so the stems line up with the region.
         std::vector<float> back = resample(stems[s], model_rate, in.rate, in.frames());
@@ -327,26 +360,72 @@ void run(const Options &o, std::ostream &results)
         fs::path p = fs::path(o.out_dir) / (o.name + " " + stem_name(s, n) + ".wav");
         write_wav(p, back, in.rate);
         results << p.string() << std::endl;
+        list += (s ? "\n" : "") + p.string();
     }
-    report(o.progress_file, "done");
+    if (!o.list_file.empty()) write_atomically(o.list_file, list);
+}
+
+// Only folders the Ardour action makes, so a wrong argument cannot delete anything else.
+int remove_work(const std::string &dir)
+{
+    const fs::path p = fs::path(dir).lexically_normal();
+    const std::string name = (p.has_filename() ? p : p.parent_path()).filename().string();
+    if (name.rfind("stems-work-", 0) != 0 || !fs::is_directory(p)) {
+        std::cerr << "ardour-stems: not removing " << dir << ": not a stems-work- folder\n";
+        return 1;
+    }
+    std::error_code ec;
+    fs::remove_all(p, ec);
+    if (ec) {
+        std::cerr << "ardour-stems: cannot remove " << dir << ": " << ec.message() << '\n';
+        return 1;
+    }
+    return 0;
+}
+
+// Ardour's os.forkexec starts programs with stderr closed. The next file we
+// opened would then become stderr and collect ONNX Runtime's log lines, so
+// any closed standard stream is pointed at /dev/null first.
+void ensure_standard_streams()
+{
+#ifndef _WIN32
+    for (int fd = 0; fd <= 2; ++fd)
+        if (fcntl(fd, F_GETFD) == -1) {
+            const int n = open("/dev/null", O_RDWR);
+            if (n >= 0 && n != fd) { dup2(n, fd); close(n); }
+        }
+#endif
 }
 
 } // namespace
 
 int main(int argc, char **argv)
 {
+    ensure_standard_streams();
     Options o;
     try {
         o = parse(argc, argv);
+    } catch (const std::exception &e) {
+        std::cerr << "ardour-stems: " << e.what() << '\n';
+        return 1;
+    }
+    if (o.mode == Mode::RemoveWork) return remove_work(o.work_dir);
+
+    Status status(o.progress_file, o.cancel_file);
+    try {
         // stdout carries only the list of stems written. demucs.onnx prints
         // status lines on std::cout, so those go to stderr instead.
         std::ostream results(std::cout.rdbuf());
         std::cout.rdbuf(std::cerr.rdbuf());
-        run(o, results);
+        if (o.mode == Mode::Fetch)
+            fetch_weights(read_weights_info(o.model), o.weights, status);
+        else
+            run(o, results, status);
+        status.finish("done");
         return 0;
     } catch (const std::exception &e) {
         std::cerr << "ardour-stems: " << e.what() << '\n';
-        try { report(o.progress_file, std::string("error: ") + e.what()); } catch (...) {}
+        status.finish(std::string("error: ") + e.what());
         return 1;
     }
 }

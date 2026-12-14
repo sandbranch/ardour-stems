@@ -16,6 +16,7 @@ tensor's name, shape and value and to note its byte offset:
   htdemucs_6s:  huggingface.co/adefossez/HTDemucs-6s  5c90dfd2.safetensors
 """
 import argparse
+import hashlib
 import json
 import struct
 import tempfile
@@ -32,13 +33,20 @@ from demucs.pretrained import get_model
 # The program registers the weights it is given under this name.
 WEIGHTS_NAME = "weights.safetensors"
 
+# Where the author publishes each model's weights, pinned to a commit.
+SOURCES = {
+    "htdemucs": ("adefossez/HTDemucs", "cbc8a9b1a87023b7fd74e7b3412e6321c0eab003"),
+    "htdemucs_6s": ("adefossez/HTDemucs-6s", "3c5ee475be622df764938de97e4281a7b07ffa58"),
+}
+
 p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 p.add_argument("safetensors")
 p.add_argument("out")
 p.add_argument("--six-source", action="store_true")
 args = p.parse_args()
 
-bag = get_model("htdemucs_6s" if args.six_source else "htdemucs")
+model_name = "htdemucs_6s" if args.six_source else "htdemucs"
+bag = get_model(model_name)
 model = bag if isinstance(bag, HTDemucs) else bag.models[0]
 model.eval()
 
@@ -97,4 +105,18 @@ for k, v in (("weights_size", str(data_start + len(raw))), ("weights_header", he
     e = m.metadata_props.add()
     e.key, e.value = k, v
 onnx.save(m, args.out)
-print(f"{args.out}: {len(inits)} weights, all read from {WEIGHTS_NAME}")
+
+# The sidecar the program and the Ardour action read to fetch and check the weights.
+repo, commit = SOURCES[model_name]
+weights_file = Path(args.safetensors).name
+sha = hashlib.sha256(Path(args.safetensors).read_bytes()).hexdigest()
+sidecar = Path(args.out).with_suffix(".weights")
+sidecar.write_text(
+    f"# The weights for {Path(args.out).name}: the Demucs author's own file, which\n"
+    f"# ardour-stems downloads on first use (it is not distributed with ardour-stems).\n"
+    f"file={weights_file}\n"
+    f"size={data_start + len(raw)}\n"
+    f"sha256={sha}\n"
+    f"url=https://huggingface.co/{repo}/resolve/{commit}/{weights_file}\n"
+    f"page=huggingface.co/{repo}\n")
+print(f"{args.out}: {len(inits)} weights, all read from {WEIGHTS_NAME}; sources in {sidecar}")

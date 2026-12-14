@@ -1,0 +1,7 @@
+# The weights for htdemucs_6s.onnx: the Demucs author's own file, which
+# ardour-stems downloads on first use (it is not distributed with ardour-stems).
+file=5c90dfd2.safetensors
+size=54885744
+sha256=d2a1745f0744721f6b8ca5bf469b67c651ea5ed1b52998cab033b2158609d411
+url=https://huggingface.co/adefossez/HTDemucs-6s/resolve/3c5ee475be622df764938de97e4281a7b07ffa58/5c90dfd2.safetensors
+page=huggingface.co/adefossez/HTDemucs-6s
