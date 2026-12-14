@@ -46,6 +46,12 @@
   }
   .lede { font-size: 1.2rem; color: var(--muted); max-width: 38em; margin: 0 0 2rem; }
   .lede strong { color: var(--text); font-weight: 600; }
+  .note { border-left: 3px solid var(--accent); background: var(--panel); border-radius: 0 10px 10px 0;
+          padding: 0.9rem 1.2rem; margin: 0 0 2rem; max-width: 44em; font-size: 0.97rem; }
+  .note p { margin: 0 0 0.5rem; }
+  .note p:last-child { margin: 0; }
+  blockquote { margin: 0 0 1rem; padding: 0.2rem 0 0.2rem 1.1rem; border-left: 3px solid var(--line);
+               color: var(--muted); max-width: 42em; font-style: italic; }
   .buttons { display: flex; flex-wrap: wrap; gap: 0.75rem; }
   .btn {
     display: inline-block;
@@ -116,9 +122,13 @@
 <body>
 
 <header class="wrap">
-  <p class="name">ardour-stems</p>
+  <p class="name">ardour-stems &middot; a proof of concept</p>
   <h1>Split any audio region into drums, bass, vocals and the rest, right inside Ardour.</h1>
   <p class="lede">Select a region, run <span class="menu">Separate Stems</span>, and the stems come back as new tracks lined up under the original. It runs Meta's Demucs v4 model on your own CPU: <strong>no Python, no GPU, no server.</strong></p>
+  <div class="note">
+    <p><b>A proof of concept, written in collaboration with Claude Code.</b> It shows that stem separation can run inside Ardour today, with no change to Ardour. It is a separate tool, not part of Ardour and not offered as code for it.</p>
+    <p><b>The code is free software; the trained model weights have no clear licence.</b> Read <a href="#licence">the licence questions</a> before you release anything made with the stems.</p>
+  </div>
   <div class="buttons">
     <a class="btn primary" href="#install">Install</a>
     <a class="btn" href="https://github.com/sandbranch/ardour-stems">Source on GitHub</a>
@@ -176,14 +186,21 @@ install -Dm644 lua/ardour_stems.lua ~/.config/ardour9/scripts/ardour_stems.lua</
 </section>
 
 <section class="wrap" id="licence">
-  <h2>About the model and its licence</h2>
-  <p>All the code here is free software: ardour-stems is GPL-2.0-or-later, like Ardour, and everything it builds on is under MIT, BSD, LGPL, MPL or Apache licences. The trained Demucs weights are different. Their author, Alexandre Défossez, writes in the Demucs README that their licence is not clear, because the MUSDB18 training data was partly for research use only, and that the 6-stem weights likely fall under CC BY-NC.</p>
-  <p>So ardour-stems ships the Demucs network <em>without</em> its weights: a 6 MB file of structure, exported from Demucs's MIT-licensed code. Your machine downloads the weights from their author's own Hugging Face page, with your consent, which is also what <code>pip install demucs</code> does. They are checked against a pinned SHA-256 before every run. What you may do with them is between you and their author; for music you release commercially, check first.</p>
+  <h2>The licence questions</h2>
+  <p><b>The code</b> is free software: ardour-stems is GPL-2.0-or-later, like Ardour, and everything it builds on is under MIT, BSD, LGPL, MPL or Apache licences.</p>
+  <p><b>The trained Demucs weights are different, and nobody can give you a clear answer on them.</b> Their author, Alexandre D&eacute;fossez, writes in the <a href="https://github.com/adefossez/demucs#license">Demucs README</a>:</p>
+  <blockquote>The license of the weights is not clear: MusDB contains some data that were only usable for research purpose. I sadly cannot help granting a license, both coming from Meta custom data, or from the original MusDB data. The 6 source variant of htdemucs was trained only on Meta internal dataset, which likely means CC-NC-BY license is applicable, as it was the case for all models released by FAIR.</blockquote>
+  <p>The 4-stem model was trained on MUSDB18-HQ plus 800 of Meta's own songs, and <a href="https://zenodo.org/records/3338373">MUSDB18-HQ</a> &ldquo;is provided for educational purposes only and the material contained in them should not be used for any commercial purpose without the express permission of the copyright holders&rdquo;.</p>
+  <h3>What ardour-stems does about it</h3>
+  <p><b>It does not distribute the weights.</b> It ships the Demucs network without them: a 6 MB file of structure, exported from Demucs's MIT-licensed code. <b>Your machine downloads them from their author's own Hugging Face page</b>, the same files <code>pip install demucs</code> downloads, after asking you and saying why. They are checked against a pinned SHA-256 before every run.</p>
+  <p><b>It does not tell you that using them is fine, because nobody can.</b> What you may do with the stems is between you and the weights' author. If you plan to release music made with them, especially commercially, check first.</p>
   <table>
     <tr><th>Model</th><th>Stems</th><th>Weights, downloaded from</th></tr>
     <tr><td>htdemucs</td><td>drums, bass, other, vocals</td><td>huggingface.co/adefossez/HTDemucs (84 MB)</td></tr>
     <tr><td>htdemucs_6s</td><td>adds guitar and piano</td><td>huggingface.co/adefossez/HTDemucs-6s (55 MB), command line only for now</td></tr>
   </table>
+  <h3>Why not a model with a clear licence?</h3>
+  <p>We looked. Open-Unmix's <code>umxhq</code> weights are MIT, but they separate clearly worse: 5.3 dB SDR against htdemucs's 9.0 in the Demucs README's table, and audibly so when we compared them on the same song. Copies of htdemucs re-uploaded with an MIT tag are made from the same weights, so the tag cannot grant more than their author did. Training our own htdemucs on openly licensed data is possible, but takes weeks of GPU time and has not been done.</p>
 </section>
 
 <section class="wrap" id="how">
@@ -194,7 +211,7 @@ install -Dm644 lua/ardour_stems.lua ~/.config/ardour9/scripts/ardour_stems.lua</
 </section>
 
 <footer class="wrap">
-  <p>ardour-stems is free software under the GPL-2.0-or-later. It is an independent project, not part of Ardour and not made by the Ardour developers. Source, issues and the full README: <a href="https://github.com/sandbranch/ardour-stems">github.com/sandbranch/ardour-stems</a>.</p>
+  <p>ardour-stems is a proof of concept, written in collaboration with Claude Code, Anthropic's AI coding tool. It is free software under the GPL-2.0-or-later, and an independent project: not part of Ardour and not made by the Ardour developers. Notes for Ardour developers on how it works are in the README. Source, issues and the full README: <a href="https://github.com/sandbranch/ardour-stems">github.com/sandbranch/ardour-stems</a>.</p>
 </footer>
 
 </body>

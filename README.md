@@ -12,11 +12,22 @@ uses 3 GB of memory.
 
 Website: https://sandbranch.github.io/ardour-stems/
 
-**Status:** works on Linux, tested with Ardour 9.8 on Ubuntu 26.04. There are
-no packages yet: you build it from source. macOS and Windows are planned: the
-script only uses what Ardour's Lua offers on all three systems, but neither it
-nor the program has been built or tried there yet. A second mode that sends
-the work to your own GPU server is planned too.
+**This is a proof of concept.** It shows that stem separation can run inside
+Ardour today, with no Python and no change to Ardour, and that the model can be
+fetched on demand without anyone hosting it. It works on Linux, tested with
+Ardour 9.8 on Ubuntu 26.04. There are no packages: you build it from source.
+macOS and Windows are not built or tried yet, although the script only uses
+what Ardour's Lua offers on all three.
+
+**Written in collaboration with Claude Code**, Anthropic's AI coding tool.
+Ardour does not accept code written with an LLM, so none of this is offered as
+code for Ardour; it is a separate tool, and the approach is described in
+[Notes for Ardour developers](#notes-for-ardour-developers) for anyone who wants
+to build it differently.
+
+**Read [the licence questions](#the-licence-questions) before you use the
+stems for anything you release.** The code is free software; the trained model
+weights have no clear licence.
 
 ## Using it
 
@@ -90,7 +101,7 @@ curl or wget, checks them, and keeps them in `~/.local/share/ardour-stems`.
 Nothing is downloaded after that. The program reads the weights straight from
 that file and checks its SHA-256 again on every run (0.3 s).
 
-Read the licence note below before you use the stems commercially.
+Read [the licence questions](#the-licence-questions) before you use the stems for anything you release.
 
 Alternatively, `scripts/make-model.sh` converts Meta's checkpoint into a
 complete `build/models/htdemucs.ort` with the weights inside (needs
@@ -131,13 +142,73 @@ author notes that the piano stem has "a lot of bleeding and artifacts", and in
 our test much of a piano part ended up in the guitar stem, so the Ardour action
 uses four stems for now.
 
-## Licence
+## The licence questions
 
-The code here is GPL-2.0-or-later, like Ardour. What it builds on, and what each
-part allows, is listed in [NOTICE.md](NOTICE.md). In short: all the code is free
-software, but **the pretrained Demucs weights have no clear licence**: their
-author says so in the Demucs README, because some of the training data was for
-research use only, and the 6-stem weights are likely non-commercial. So this
-repository does not distribute them; your machine downloads them from their
-author, as `pip install demucs` does. What you may do with them is between you
-and their author.
+**The code** here is GPL-2.0-or-later, like Ardour, and everything it builds on
+is free software (MIT, BSD, LGPL, MPL-2.0, Apache-2.0); see
+[NOTICE.md](NOTICE.md) for each part.
+
+**The trained Demucs weights are different, and nobody can give you a clear
+answer on them.** Their author writes in the
+[Demucs README](https://github.com/adefossez/demucs#license):
+
+> The license of the weights is not clear: MusDB contains some data that were
+> only usable for research purpose. I sadly cannot help granting a license,
+> both coming from Meta custom data, or from the original MusDB data. The 6
+> source variant of htdemucs was trained only on Meta internal dataset, which
+> likely means CC-NC-BY license is applicable, as it was the case for all
+> models released by FAIR.
+
+The 4-stem model was trained on MUSDB18-HQ plus 800 of Meta's own songs.
+[MUSDB18-HQ](https://zenodo.org/records/3338373) "is provided for educational
+purposes only and the material contained in them should not be used for any
+commercial purpose without the express permission of the copyright holders".
+
+What this project does about it:
+
+- **It does not distribute the weights.** It ships the Demucs network without
+  them: structure only, exported from Demucs's MIT-licensed code.
+- **Your machine downloads them from their author,** from his own Hugging Face
+  pages, the same files `pip install demucs` downloads. It asks first, and says
+  why.
+- **It does not tell you that using them is fine,** because nobody can. What
+  you may do with the stems is between you and the weights' author. If you
+  plan to release music made with them, especially commercially, check first.
+
+The only way to a model without these questions is to train one on data whose
+terms allow it. We looked at the alternatives: Open-Unmix's `umxhq` weights are
+MIT, but separate clearly worse (5.3 dB SDR against htdemucs's 9.0 in the
+Demucs README's table, and audibly so in our test); re-uploads of htdemucs that
+are tagged MIT are made from the same weights, so the tag cannot grant more
+than their author did. Training our own htdemucs on MUSDB18-HQ and other
+openly licensed data is possible but takes weeks of GPU time, and has not been
+done.
+
+## Notes for Ardour developers
+
+What we learned that might help if Ardour ever builds this in itself:
+
+- **No Python at run time.** Demucs v4 runs from C++ through ONNX Runtime with
+  [demucs.onnx](https://github.com/sevagh/demucs.onnx). The program is 320 KB;
+  ONNX Runtime adds about 29 MB.
+- **On-demand weights without hosting them.** The network is exported without
+  its weights (legacy `torch.onnx.export`, no constant folding, so every
+  trained tensor stays a named initializer) and each weight points into the
+  author's `.safetensors` file as external data. ONNX Runtime's
+  `AddExternalInitializersFromFilesInMemory` fills them in at load time. See
+  `scripts/make-weightless-model.py`. Its output matched the full model's
+  exactly in our test.
+- **Starting a program from a Lua action without a shell.** `os.execute` is
+  missing on Windows, but `os.forkexec` exists on all three systems. It closes
+  the child's stderr, and before Ardour 9.4 it returned false even when the
+  program started (fixed in 673a2a903, 2026-03-19), so the script ignores its
+  return value and follows a progress file the program rewrites twice a
+  second. A cancel file stops it.
+- **Action scripts are compiled when added.** Ardour stores the compiled script
+  in `~/.config/ardour9/ui_scripts` and does not reread the `.lua` file, so
+  users must remove and re-add the action after an update.
+- **Speed.** A 3:50 song took about 2 minutes and 3 GB of memory on a 12-core
+  Ryzen 9 5900X, CPU only.
+- **The open question is the weights' licence,** above. Whether Ardour would
+  want to start a download of weights without a clear licence is for Ardour to
+  decide.
